@@ -35,6 +35,7 @@ pkg_utils_old/
 
 # ensitive or machine-specific config
 libs/config.ini
+libs/config.ini.*
 *.env
 libs/*.json
 !libs/en_kjv.json

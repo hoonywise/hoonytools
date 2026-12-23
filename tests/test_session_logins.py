@@ -1,5 +1,7 @@
 """Tests for reading, saving and forgetting a login in libs/session.py."""
 
+import sys
+
 import pytest
 from keyring.errors import KeyringLocked
 from logins import ENTRY, MARKED, PLAIN
@@ -175,3 +177,73 @@ def test_a_file_that_cannot_be_written_is_a_problem(config, monkeypatch):
 
     assert session.save_login("schema1", "SCOTT", "new", "MYDB")
     assert session.forget_login("schema1")
+
+
+def refuse_to_write(service, username, password):
+    raise KeyringLocked
+
+
+def test_saving_the_same_login_again_keeps_it_if_the_store_refuses_the_write(store, config, monkeypatch):
+    config.write(MARKED)
+    store.entries[ENTRY] = "secret"
+    monkeypatch.setattr(store, "set_password", refuse_to_write)
+
+    assert session.save_login("schema1", "scott", "secret", "mydb") is None
+
+    assert config.text() == MARKED
+    assert store.entries == {ENTRY: "secret"}
+
+
+def test_a_new_password_drops_the_outdated_one_if_the_store_refuses_the_write(store, config, monkeypatch):
+    config.write(MARKED)
+    store.entries[ENTRY] = "old"
+    monkeypatch.setattr(store, "set_password", refuse_to_write)
+
+    assert session.save_login("schema1", "SCOTT", "new", "MYDB")
+
+    assert config.section("schema1") == {"user": "SCOTT", "dsn": "MYDB"}
+    assert store.entries == {}
+
+
+def test_a_failed_save_ignores_the_case_of_the_login_in_the_file(store, config):
+    config.write(PLAIN)
+    store.error = KeyringLocked()
+
+    assert session.save_login("schema1", "scott", "secret", "mydb") is None
+
+    assert config.text() == PLAIN
+
+
+def test_a_write_that_breaks_off_leaves_the_file_as_it_was(config, monkeypatch):
+    def break_off(self, file, space_around_delimiters=True):
+        file.write("[sche")
+        raise OSError("disk full")
+
+    config.write(PLAIN)
+    monkeypatch.setattr(session.ConfigParser, "write", break_off)
+
+    assert session.save_login("schema2", "ADAMS", "new", "MYDB")
+
+    assert config.text() == PLAIN
+    assert [path.name for path in config.path.parent.iterdir()] == ["config.ini"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no such file modes")
+def test_the_file_keeps_its_access_rights(config):
+    config.write(MARKED)
+    config.path.chmod(0o600)
+
+    session.save_login("schema1", "SCOTT", "secret", "MYDB")
+
+    assert config.path.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "cp1252"])
+def test_a_password_with_an_accent_is_read_in_any_encoding(config, monkeypatch, encoding):
+    monkeypatch.setattr("locale.getencoding", lambda: "cp1252")
+    config.path.write_bytes(PLAIN.replace("secret", "p\u00e4ss").encode(encoding))
+
+    login = session.read_login("schema1")
+
+    assert login is not None
+    assert login.password == "p\u00e4ss"

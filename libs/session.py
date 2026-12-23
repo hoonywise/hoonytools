@@ -5,7 +5,10 @@ Handles credentials, connections, and cleanup for dual schema support (schema1/s
 This module merges the previous session.py and dwh_session.py into a single unified system.
 """
 import configparser
+import locale
 import logging
+import os
+import shutil
 from configparser import ConfigParser
 from dataclasses import dataclass
 
@@ -278,18 +281,29 @@ def _load_config() -> ConfigParser:
     """
     cfg = ConfigParser()
     try:
-        with open(CONFIG_PATH) as f:
-            cfg.read_file(f)
+        data = CONFIG_PATH.read_bytes()
     except FileNotFoundError:
-        pass
+        return cfg
+    try:
+        text = data.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        text = data.decode(locale.getencoding())
+    cfg.read_string(text)
     return cfg
 
 
 def _write_config(cfg: ConfigParser) -> None:
-    """Write config.ini. Raises OSError."""
+    """Write config.ini. Raises OSError, and then the old file is still complete."""
     CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(CONFIG_PATH, 'w') as f:
-        cfg.write(f)
+    new_file = CONFIG_PATH.with_name(f"config.ini.{os.getpid()}.tmp")
+    try:
+        with open(new_file, 'w', encoding='utf-8') as f:
+            cfg.write(f)
+        if CONFIG_PATH.exists():
+            shutil.copymode(CONFIG_PATH, new_file)
+        os.replace(new_file, CONFIG_PATH)
+    finally:
+        new_file.unlink(missing_ok=True)
 
 
 def _get(cfg: ConfigParser, schema: str, option: str) -> str:
@@ -330,6 +344,20 @@ def _drop_unused_entry(cfg: ConfigParser, user: str, dsn: str) -> str | None:
     except password_store.StoreError as e:
         return f"The old password is still in the credential store. {e}"
     return None
+
+
+def _is_saved(cfg: ConfigParser, schema: str, user: str, password: str, dsn: str) -> bool:
+    """Tell whether exactly this login is already saved, in config.ini or in the store."""
+    name = password_store.entry_name(user, dsn)
+    if password_store.entry_name(_get(cfg, schema, 'user'), _get(cfg, schema, 'dsn')) != name:
+        return False
+    in_file = _get(cfg, schema, 'password')
+    if in_file or not cfg.has_option(schema, MARKER_OPTION):
+        return in_file == password
+    try:
+        return password_store.get_password(user, dsn) == password
+    except password_store.StoreError:
+        return False
 
 
 def read_login(schema: str) -> SavedLogin | None:
@@ -385,8 +413,8 @@ def save_login(schema: str, user: str, password: str, dsn: str) -> str | None:
     try:
         password_store.set_password(user, dsn, password)
     except password_store.StoreError as e:
-        if (*old, _get(cfg, schema, 'password')) == (user, dsn, password):
-            return None  # config.ini already has exactly this login
+        if _is_saved(cfg, schema, user, password, dsn):
+            return None
         problem = str(e)
 
     _set_login(cfg, schema, user, dsn, in_store=problem is None)
