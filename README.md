@@ -72,7 +72,7 @@ HoonyTools/
 │   ├── config.ini                  # Created at first login if "Save password" is checked
 │   ├── paths.py                    # Filepaths for domain-specific folders
 │   ├── mv_log_utils.py             # MV log detection helpers used by loaders and tools
-│   ├── pk_designate_settings.json  # Persisted settings for PK Designator
+│   ├── pk_designate_settings.json  # Created when PK Designator settings are saved
 │   ├── oracle_db_connector.py      # Oracle connection helper (get_db_connection)
 │   ├── session.py                  # Session memory for credentials and states
 │   ├── abort_manager.py            # Coordinated abort/cleanup helper used by loaders

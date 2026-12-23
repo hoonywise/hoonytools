@@ -50,7 +50,7 @@ CLEANUP_FILES = [".gitkeep", "*.pyc"]
 
 # Files that belong to the build machine (saved logins, settings, logs). They must
 # never be in a release: libs/config.ini can hold database passwords.
-LOCAL_FILE_PATTERNS = ["*.ini*", "*.env*", "*.log", "libs/*.json"]
+LOCAL_FILE_PATTERNS = ["*.ini*", "*.env*", "*.log*", "libs/*.json*"]
 LOCAL_FILE_EXCEPTIONS = ["libs/en_kjv.json"]
 
 IS_WINDOWS = sys.platform.startswith("win")
@@ -175,6 +175,12 @@ def find_local_files(names: Iterable[str]) -> list[str]:
     return sorted(found)
 
 
+def _files_to_skip(folder: str, names: list[str]) -> set[str]:
+    """Tell copytree what not to copy: local files, and links, which could point to one."""
+    rel = Path(folder).relative_to(SOURCE_DIR)
+    return {n for n in names if (Path(folder) / n).is_symlink() or find_local_files([(rel / n).as_posix()])}
+
+
 def _stage_folders(staging: Path) -> None:
     """Copy the project folders into an empty staging folder, without local files."""
     if staging.exists():
@@ -183,7 +189,7 @@ def _stage_folders(staging: Path) -> None:
     for folder in FOLDERS_TO_COPY:
         src = SOURCE_DIR / folder
         if src.is_dir():
-            shutil.copytree(src, staging / folder)
+            shutil.copytree(src, staging / folder, ignore=_files_to_skip)
     _clean_staging_dir(staging)
 
 
@@ -193,7 +199,11 @@ def _list_exe_contents(exe_path: Path) -> list[str]:
         exe_path = exe_path / "Contents" / "MacOS" / "HoonyTools"
     viewer = shutil.which("pyi-archive_viewer")
     cmd = [viewer] if viewer else [PYTHON, "-m", "PyInstaller.utils.cliutils.archive_viewer"]
-    result = subprocess.run([*cmd, "--list", "--brief", str(exe_path)], capture_output=True, text=True, check=True)
+    # A name in another encoding may come out garbled, but must not stop the check
+    result = subprocess.run(
+        [*cmd, "--list", "--brief", str(exe_path)],
+        capture_output=True, encoding="utf-8", errors="replace", check=True,
+    )
     return [line.strip() for line in result.stdout.splitlines()]
 
 
@@ -225,7 +235,7 @@ def _remove_built_exe() -> None:
 
 
 def _clean_staging_dir(staging: Path) -> None:
-    """Remove __pycache__, .gitkeep, *.pyc and local files from staging."""
+    """Remove __pycache__, .gitkeep and *.pyc from staging."""
     # Remove directories
     for dirpath, dirnames, _ in os.walk(staging, topdown=False):
         for dname in dirnames:
@@ -238,11 +248,6 @@ def _clean_staging_dir(staging: Path) -> None:
             fpath = Path(dirpath) / fname
             if fname in CLEANUP_FILES or fpath.suffix == ".pyc":
                 fpath.unlink(missing_ok=True)
-
-    # Remove local files (saved logins, settings, logs)
-    names = [p.relative_to(staging).as_posix() for p in staging.rglob("*") if p.is_file()]
-    for name in find_local_files(names):
-        (staging / name).unlink()
 
 
 def _create_zip(source_dir: Path, zip_path: Path, arc_prefix: str) -> None:
@@ -289,11 +294,12 @@ def cmd_exe(version: str | None = None) -> bool:
     staging = SOURCE_DIR / "build" / "exe_staging"
     _stage_folders(staging)
 
+    # Relative paths: a colon in the path of the checkout would break --add-data
     add_data = []
     for folder in FOLDERS_TO_COPY:
         folder_path = staging / folder
         if folder_path.is_dir():
-            add_data.extend(["--add-data", f"{folder_path}{sep}{folder}"])
+            add_data.extend(["--add-data", f"{folder_path.relative_to(SOURCE_DIR)}{sep}{folder}"])
 
     cmd = [
         *pyinst,
