@@ -1,6 +1,6 @@
 # Saved passwords in the credential store
 
-Status: waiting for approval. Approach A was chosen on 2026-12-22.
+Status: approved on 2026-12-22 (approach A).
 
 ## Why
 HoonyTools saves the Oracle passwords as plain text in `libs/config.ini`. A file like that gets copied, synced and bundled by accident. The operating system has a place made for this: Credential Manager on Windows, Keychain on macOS, the Secret Service (KWallet, GNOME Keyring) on Linux.
