@@ -12,8 +12,6 @@ from libs import session
 import queue
 from libs import abort_manager
 from libs.compat import Button
-from configparser import ConfigParser
-from libs.paths import PROJECT_PATH as BASE_PATH
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +62,27 @@ def show_error_safe(title, message):
 # Login Dialog
 # =============================================================================
 
+def _remember_login(schema, creds, parent):
+    """Save the login of the login window, or remove the saved one if "Save password" is off.
+
+    Args:
+        schema: 'schema1' or 'schema2'
+        creds: Dict with 'user', 'password', 'dsn' and 'save'
+        parent: Window for a message
+    """
+    if creds["save"]:
+        problem = session.save_login(schema, creds["user"], creds["password"], creds["dsn"])
+        if problem:
+            _safe_messagebox(
+                'showwarning', "Password not saved",
+                f"This login works until you close HoonyTools, but the password was not saved.\n\n{problem}",
+                parent=parent)
+    else:
+        problem = session.forget_login(schema)
+        if problem:
+            logger.warning(problem)
+
+
 def _show_login_dialog(schema='schema1', parent=None):
     """Show login dialog for the specified schema.
     
@@ -79,10 +98,6 @@ def _show_login_dialog(schema='schema1', parent=None):
     import tkinter as tk
     from tkinter import messagebox, Toplevel
     
-    config_path = BASE_PATH / "libs" / "config.ini"
-    cfg = ConfigParser()
-    cfg.read(config_path)
-
     # Create dialog window
     try:
         login_window = Toplevel(parent) if parent is not None else Toplevel()
@@ -159,22 +174,18 @@ def _show_login_dialog(schema='schema1', parent=None):
     dsn_entry = tk.Entry(frame, width=25)
     dsn_entry.grid(row=2, column=1)
 
-    # Load saved credentials for this schema if they exist
-    saved_user = ""
-    saved_pwd = ""
-    saved_dsn = ""
-
-    if cfg.has_section(schema):
-        saved_user = cfg.get(schema, 'user', fallback='')
-        saved_pwd = cfg.get(schema, 'password', fallback='')
-        saved_dsn = cfg.get(schema, 'dsn', fallback='')
+    # Fill in what is saved for this schema
+    saved = session.read_login(schema)
+    saved_user = saved.user if saved else ""
+    saved_pwd = saved.password if saved else ""
+    saved_dsn = saved.dsn if saved else ""
 
     username_entry.insert(0, saved_user)
     password_entry.insert(0, saved_pwd)
     dsn_entry.insert(0, saved_dsn)
 
     # Save password checkbox
-    save_pw_var = tk.BooleanVar(value=bool(saved_pwd))
+    save_pw_var = tk.BooleanVar(value=bool(saved and (saved.password or saved.in_store)))
     save_pw_check = tk.Checkbutton(frame, text="Save password", variable=save_pw_var)
     save_pw_check.grid(row=3, columnspan=2, pady=(5, 5), sticky="w")
     
@@ -199,40 +210,7 @@ def _show_login_dialog(schema='schema1', parent=None):
                 "save": save_pw_var.get()
             })
 
-            # Save to config.ini if checkbox is checked
-            if save_pw_var.get():
-                # Re-read config to avoid overwriting other sections
-                local_cfg = ConfigParser()
-                try:
-                    local_cfg.read(config_path)
-                except Exception:
-                    pass
-                
-                if not local_cfg.has_section(schema):
-                    local_cfg.add_section(schema)
-                
-                local_cfg.set(schema, 'user', user)
-                local_cfg.set(schema, 'password', pwd)
-                local_cfg.set(schema, 'dsn', dsn)
-                
-                config_path.parent.mkdir(parents=True, exist_ok=True)
-                with open(config_path, "w", encoding="utf-8") as f:
-                    local_cfg.write(f)
-                
-                logger.info(f"Saved credentials for {schema} to config.ini")
-            else:
-                # Remove section if save is unchecked
-                local_cfg = ConfigParser()
-                try:
-                    local_cfg.read(config_path)
-                except Exception:
-                    pass
-                
-                if local_cfg.has_section(schema):
-                    local_cfg.remove_section(schema)
-                    with open(config_path, "w", encoding="utf-8") as f:
-                        local_cfg.write(f)
-                    logger.info(f"Removed saved credentials for {schema} from config.ini")
+            _remember_login(schema, result, login_window)
 
             login_window.destroy()
             _clear_active_prompt(parent)
@@ -326,10 +304,6 @@ def get_db_connection(schema='schema1', root=None):
             if creds:
                 # Store credentials in session
                 session.set_credentials(schema, creds)
-                
-                # Save to config if requested
-                if creds.get("save", False):
-                    session.save_credentials(schema)
             else:
                 return None
         

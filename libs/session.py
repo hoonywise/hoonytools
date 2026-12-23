@@ -507,36 +507,6 @@ def load_saved_credentials() -> list[str]:
     return notices
 
 
-def save_credentials(schema):
-    """Save credentials for a schema to config.ini.
-    
-    Args:
-        schema: 'schema1' or 'schema2'
-    """
-    try:
-        creds = schemas.get(schema, {}).get('credentials')
-        if not creds:
-            return
-        
-        cfg_path = CONFIG_PATH
-        cfg = ConfigParser()
-        cfg.read(cfg_path)
-        
-        if not cfg.has_section(schema):
-            cfg.add_section(schema)
-        
-        cfg.set(schema, 'user', creds.get('user', ''))
-        cfg.set(schema, 'password', creds.get('password', ''))
-        cfg.set(schema, 'dsn', creds.get('dsn', ''))
-        
-        with open(cfg_path, 'w') as f:
-            cfg.write(f)
-        
-        logger.debug(f"Saved credentials for {schema} to config.ini")
-    except Exception:
-        logger.exception(f"Failed to save {schema} credentials to config.ini")
-
-
 # =============================================================================
 # Pane Label Widget Management (for GUI updates)
 # =============================================================================
