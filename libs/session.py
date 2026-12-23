@@ -4,11 +4,17 @@ Unified session management for HoonyTools.
 Handles credentials, connections, and cleanup for dual schema support (schema1/schema2).
 This module merges the previous session.py and dwh_session.py into a single unified system.
 """
+import configparser
 import logging
 from configparser import ConfigParser
+from dataclasses import dataclass
+
+from libs import password_store
 from libs.paths import PROJECT_PATH as BASE_PATH
 
 logger = logging.getLogger(__name__)
+
+CONFIG_PATH = BASE_PATH / "libs" / "config.ini"
 
 # =============================================================================
 # Unified Schema Storage
@@ -209,7 +215,7 @@ def clear_unsaved_credentials(schema=None):
     global stored_credentials
     try:
         cfg = ConfigParser()
-        cfg.read(BASE_PATH / "libs" / "config.ini")
+        cfg.read(CONFIG_PATH)
         
         schemas_to_check = [schema] if schema else ['schema1', 'schema2']
         
@@ -239,8 +245,181 @@ def cleanup(root=None, schema=None):
 
 
 # =============================================================================
-# Config.ini Integration
+# Saved Logins
+#
+# config.ini holds the username, the DSN and a marker. The password is in the
+# credential store of the operating system (libs/password_store.py).
 # =============================================================================
+
+MARKER_OPTION = "password_saved"
+MARKER_VALUE = "credential store"
+
+# What opening or parsing config.ini can raise (a wrong encoding is a ValueError)
+_CONFIG_ERRORS = (OSError, ValueError, configparser.Error)
+
+
+@dataclass(frozen=True)
+class SavedLogin:
+    """A login as it is saved for a schema."""
+
+    user: str
+    dsn: str
+    password: str  # empty if there is none, or if it cannot be read
+    in_store: bool  # the password belongs in the credential store
+    problem: str | None  # why the password cannot be read
+
+
+def _load_config() -> ConfigParser:
+    """Read config.ini. A missing file is empty, any other failure raises.
+
+    ConfigParser.read() would skip a file that it cannot open, and the next
+    write would then replace the whole file.
+    """
+    cfg = ConfigParser()
+    try:
+        with open(CONFIG_PATH) as f:
+            cfg.read_file(f)
+    except FileNotFoundError:
+        pass
+    return cfg
+
+
+def _write_config(cfg: ConfigParser) -> None:
+    """Write config.ini. Raises OSError."""
+    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with open(CONFIG_PATH, 'w') as f:
+        cfg.write(f)
+
+
+def _get(cfg: ConfigParser, schema: str, option: str) -> str:
+    """Return an option of a schema's section, or an empty text."""
+    return cfg.get(schema, option, fallback='').strip()
+
+
+def _set_login(cfg: ConfigParser, schema: str, user: str, dsn: str, in_store: bool) -> None:
+    """Fill the section of a schema. A password is never written."""
+    cfg.remove_section(schema)
+    cfg.add_section(schema)
+    cfg.set(schema, 'user', user.replace('%', '%%'))
+    cfg.set(schema, 'dsn', dsn.replace('%', '%%'))
+    if in_store:
+        cfg.set(schema, MARKER_OPTION, MARKER_VALUE)
+
+
+def _drop_unused_entry(cfg: ConfigParser, user: str, dsn: str) -> str | None:
+    """Delete the entry of a login from the store, unless a schema still uses it.
+
+    Returns:
+        None, or why the entry could not be deleted
+    """
+    in_use = {
+        password_store.entry_name(_get(cfg, schema, 'user'), _get(cfg, schema, 'dsn'))
+        for schema in schemas
+        if cfg.has_option(schema, MARKER_OPTION)
+    }
+    if password_store.entry_name(user, dsn) in in_use:
+        return None
+    try:
+        password_store.delete_password(user, dsn)
+    except password_store.StoreError as e:
+        return f"The old password is still in the credential store. {e}"
+    return None
+
+
+def read_login(schema: str) -> SavedLogin | None:
+    """Read the saved login of a schema. Never writes.
+
+    Args:
+        schema: 'schema1' or 'schema2'
+
+    Returns:
+        The login, or None if nothing is saved or config.ini cannot be read
+    """
+    try:
+        cfg = _load_config()
+    except _CONFIG_ERRORS:
+        logger.debug("config.ini cannot be read", exc_info=True)
+        return None
+    if not cfg.has_section(schema):
+        return None
+
+    user, dsn = _get(cfg, schema, 'user'), _get(cfg, schema, 'dsn')
+    password = _get(cfg, schema, 'password')
+    if password or not cfg.has_option(schema, MARKER_OPTION):
+        return SavedLogin(user, dsn, password, False, None)
+
+    try:
+        stored = password_store.get_password(user, dsn)
+    except password_store.StoreError as e:
+        return SavedLogin(user, dsn, '', True, str(e))
+    if not stored:
+        return SavedLogin(user, dsn, '', True, "The credential store has no password for this login.")
+    return SavedLogin(user, dsn, stored, True, None)
+
+
+def save_login(schema: str, user: str, password: str, dsn: str) -> str | None:
+    """Save a login: the password in the credential store, the rest in config.ini.
+
+    If the store fails, the password is not saved anywhere.
+
+    Args:
+        schema: 'schema1' or 'schema2'
+
+    Returns:
+        None if the login is saved, else the problem in a sentence for the user
+    """
+    try:
+        cfg = _load_config()
+    except _CONFIG_ERRORS as e:
+        return f"config.ini cannot be read ({type(e).__name__})."
+    old = (_get(cfg, schema, 'user'), _get(cfg, schema, 'dsn'))
+    old_in_store = cfg.has_option(schema, MARKER_OPTION)
+
+    problem = None
+    try:
+        password_store.set_password(user, dsn, password)
+    except password_store.StoreError as e:
+        if (*old, _get(cfg, schema, 'password')) == (user, dsn, password):
+            return None  # config.ini already has exactly this login
+        problem = str(e)
+
+    _set_login(cfg, schema, user, dsn, in_store=problem is None)
+    try:
+        _write_config(cfg)
+    except OSError as e:
+        return problem or f"config.ini cannot be written ({type(e).__name__})."
+
+    if old_in_store:
+        left_over = _drop_unused_entry(cfg, *old)
+        if left_over:
+            logger.warning(left_over)
+    return problem
+
+
+def forget_login(schema: str) -> str | None:
+    """Remove the saved login of a schema, and its password from the store.
+
+    Args:
+        schema: 'schema1' or 'schema2'
+
+    Returns:
+        None if everything is removed, else the problem in a sentence for the user
+    """
+    try:
+        cfg = _load_config()
+    except _CONFIG_ERRORS as e:
+        return f"config.ini cannot be read ({type(e).__name__})."
+    old = (_get(cfg, schema, 'user'), _get(cfg, schema, 'dsn'))
+    old_in_store = cfg.has_option(schema, MARKER_OPTION)
+
+    if not cfg.remove_section(schema):
+        return None
+    try:
+        _write_config(cfg)
+    except OSError as e:
+        return f"config.ini cannot be written ({type(e).__name__})."
+    return _drop_unused_entry(cfg, *old) if old_in_store else None
+
 
 def load_saved_credentials():
     """Load saved credentials from config.ini on startup.
@@ -250,7 +429,7 @@ def load_saved_credentials():
     global stored_credentials
     try:
         cfg = ConfigParser()
-        cfg.read(BASE_PATH / "libs" / "config.ini")
+        cfg.read(CONFIG_PATH)
         
         for schema in ['schema1', 'schema2']:
             if cfg.has_section(schema):
@@ -284,7 +463,7 @@ def save_credentials(schema):
         if not creds:
             return
         
-        cfg_path = BASE_PATH / "libs" / "config.ini"
+        cfg_path = CONFIG_PATH
         cfg = ConfigParser()
         cfg.read(cfg_path)
         

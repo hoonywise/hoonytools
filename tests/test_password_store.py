@@ -3,7 +3,7 @@
 import sys
 
 import pytest
-from keyring.errors import KeyringLocked, NoKeyringError
+from keyring.errors import KeyringLocked, NoKeyringError, PasswordDeleteError
 
 from libs import password_store
 
@@ -25,6 +25,17 @@ def test_delete_removes_the_entry(store):
     password_store.delete_password("scott", "mydb")
 
     assert store.entries == {}
+
+
+def test_a_refused_delete_is_a_store_error(store, monkeypatch):
+    def refuse(service, username):
+        raise PasswordDeleteError("secret")
+
+    store.entries[("HoonyTools", "SCOTT@MYDB")] = "secret"
+    monkeypatch.setattr(store, "delete_password", refuse)
+
+    with pytest.raises(password_store.StoreError, match="PasswordDeleteError"):
+        password_store.delete_password("scott", "mydb")
 
 
 def test_missing_entry_is_none_and_can_be_deleted():
