@@ -254,7 +254,8 @@ def cleanup(root=None, schema=None):
 MARKER_OPTION = "password_saved"
 MARKER_VALUE = "credential store"
 
-# What opening or parsing config.ini can raise (a wrong encoding is a ValueError)
+# What opening or parsing config.ini can raise (a wrong encoding is a ValueError).
+# Show and log only the kind: the text of a parsing error quotes lines of the file.
 _CONFIG_ERRORS = (OSError, ValueError, configparser.Error)
 
 
@@ -293,7 +294,12 @@ def _write_config(cfg: ConfigParser) -> None:
 
 def _get(cfg: ConfigParser, schema: str, option: str) -> str:
     """Return an option of a schema's section, or an empty text."""
-    return cfg.get(schema, option, fallback='').strip()
+    try:
+        value = cfg.get(schema, option, fallback='')
+    except configparser.InterpolationError:
+        # A single % that someone typed into the file
+        value = cfg.get(schema, option, raw=True, fallback='')
+    return value.strip()
 
 
 def _set_login(cfg: ConfigParser, schema: str, user: str, dsn: str, in_store: bool) -> None:
@@ -337,8 +343,8 @@ def read_login(schema: str) -> SavedLogin | None:
     """
     try:
         cfg = _load_config()
-    except _CONFIG_ERRORS:
-        logger.debug("config.ini cannot be read", exc_info=True)
+    except _CONFIG_ERRORS as e:
+        logger.debug(f"config.ini cannot be read ({type(e).__name__})")
         return None
     if not cfg.has_section(schema):
         return None
@@ -421,35 +427,56 @@ def forget_login(schema: str) -> str | None:
     return _drop_unused_entry(cfg, *old) if old_in_store else None
 
 
-def load_saved_credentials():
-    """Load saved credentials from config.ini on startup.
-    
-    Populates schemas dict with any saved credentials.
+def _move_password(schema: str, login: SavedLogin) -> str:
+    """Move a password from config.ini to the store. If that fails, the file stays as it is.
+
+    Returns:
+        What happened, for the log pane
+    """
+    try:
+        password_store.set_password(login.user, login.dsn, login.password)
+        cfg = _load_config()
+        _set_login(cfg, schema, login.user, login.dsn, in_store=True)
+        _write_config(cfg)
+    except password_store.StoreError as e:
+        return f"The saved password stays in config.ini. {e}"
+    except _CONFIG_ERRORS as e:
+        return f"The saved password stays in config.ini, which cannot be changed ({type(e).__name__})."
+    return "The saved password was moved from config.ini to the credential store."
+
+
+def load_saved_credentials() -> list[str]:
+    """Load the saved logins on startup, and move passwords out of config.ini.
+
+    Populates schemas dict with every login whose password is known.
+
+    Returns:
+        Lines for the log pane, which does not exist yet at this point
     """
     global stored_credentials
     try:
-        cfg = ConfigParser()
-        cfg.read(CONFIG_PATH)
-        
-        for schema in ['schema1', 'schema2']:
-            if cfg.has_section(schema):
-                user = cfg.get(schema, 'user', fallback='').strip()
-                password = cfg.get(schema, 'password', fallback='').strip()
-                dsn = cfg.get(schema, 'dsn', fallback='').strip()
-                
-                if user:  # Only load if username exists
-                    creds = {
-                        'user': user,
-                        'password': password,
-                        'dsn': dsn,
-                        'save': True  # Marked as saved since it came from config
-                    }
-                    schemas[schema]['credentials'] = creds
-                    schemas[schema]['label'] = user
-                    stored_credentials = creds  # Last loaded becomes stored
-                    logger.debug(f"Loaded saved credentials for {schema}: {user}")
-    except Exception:
-        logger.exception("Failed to load saved credentials from config.ini")
+        _load_config()
+    except _CONFIG_ERRORS as e:
+        return [f"The saved logins were not loaded: config.ini cannot be read ({type(e).__name__})."]
+
+    notices = []
+    for schema, title in (('schema1', 'Schema 1'), ('schema2', 'Schema 2')):
+        login = read_login(schema)
+        if login is None:
+            continue
+        if login.problem:
+            notices.append(f"{title}: You will be asked for the password. {login.problem}")
+        if not (login.user and login.dsn and login.password):
+            continue
+        if not login.in_store:
+            notices.append(f"{title}: {_move_password(schema, login)}")
+
+        creds = {'user': login.user, 'password': login.password, 'dsn': login.dsn, 'save': True}
+        schemas[schema]['credentials'] = creds
+        schemas[schema]['label'] = login.user
+        stored_credentials = creds  # Last loaded becomes stored
+        logger.debug(f"Loaded the saved login for {schema}: {login.user}")
+    return notices
 
 
 def save_credentials(schema):
