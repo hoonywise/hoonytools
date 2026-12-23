@@ -4,6 +4,14 @@ All notable changes to **HoonyTools** will be documented in this file.
 
 ---
 
+## Unreleased
+
+### Fixed
+
+- **Local settings files in the EXE build**: `build_pkg.py` bundled the `libs` folder as it was on the build machine, including `libs/config.ini` if there was one. The EXE and the source ZIP are now both made from a cleaned copy without `.ini`, `.env` and `.log` files or local JSON settings, and the build stops and removes the EXE if it still finds one inside
+
+---
+
 ## v2.2.4 — Fix Squished macOS Buttons (2026-02-27)
 
 `tkmacosx.Button` interprets `width` and `height` as **pixels**, while `tk.Button` interprets them as **character/line units**. This caused all macOS buttons with explicit `width` (e.g. `width=10`) to render at ~10 pixels wide instead of ~126 pixels — appearing squished or near-invisible.
