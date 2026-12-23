@@ -17,6 +17,7 @@ with a single cross-platform Python script using only stdlib modules.
 """
 
 import argparse
+import fnmatch
 import os
 import platform
 import re
@@ -24,6 +25,7 @@ import shutil
 import subprocess
 import sys
 import zipfile
+from collections.abc import Iterable
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
@@ -45,7 +47,11 @@ FILES_TO_COPY = [
 # Patterns to remove from the staging directory before zipping
 CLEANUP_DIRS = ["__pycache__"]
 CLEANUP_FILES = [".gitkeep", "*.pyc"]
-CLEANUP_SPECIFIC = [Path("libs") / "config.ini"]
+
+# Files that belong to the build machine (saved logins, settings, logs). They must
+# never be in a release: libs/config.ini can hold database passwords.
+LOCAL_FILE_PATTERNS = ["*.ini*", "*.env*", "*.log", "libs/*.json"]
+LOCAL_FILE_EXCEPTIONS = ["libs/en_kjv.json"]
 
 IS_WINDOWS = sys.platform.startswith("win")
 IS_MACOS = sys.platform == "darwin"
@@ -74,12 +80,12 @@ def kill_running_processes() -> None:
         if IS_WINDOWS:
             subprocess.run(
                 ["taskkill", "/f", "/im", "HoonyTools.exe"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
         else:
             subprocess.run(
                 ["pkill", "-f", "HoonyTools"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
     except FileNotFoundError:
         pass  # taskkill/pkill not available — skip silently
@@ -154,8 +160,72 @@ def prompt_version() -> str:
     return sanitize_version(raw)
 
 
+def find_local_files(names: Iterable[str]) -> list[str]:
+    """Return the names, relative to the project, of files that must not be released.
+
+    Only the project's own folders count: a bundled package may have its own .ini files.
+    """
+    found = []
+    for raw in names:
+        name = raw.replace("\\", "/")
+        if name.split("/", 1)[0] not in FOLDERS_TO_COPY or name in LOCAL_FILE_EXCEPTIONS:
+            continue
+        if any(fnmatch.fnmatch(name.lower(), pattern) for pattern in LOCAL_FILE_PATTERNS):
+            found.append(name)
+    return sorted(found)
+
+
+def _stage_folders(staging: Path) -> None:
+    """Copy the project folders into an empty staging folder, without local files."""
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir(parents=True)
+    for folder in FOLDERS_TO_COPY:
+        src = SOURCE_DIR / folder
+        if src.is_dir():
+            shutil.copytree(src, staging / folder)
+    _clean_staging_dir(staging)
+
+
+def _list_exe_contents(exe_path: Path) -> list[str]:
+    """Return the names of the files bundled in a built binary."""
+    if exe_path.is_dir():  # macOS .app
+        exe_path = exe_path / "Contents" / "MacOS" / "HoonyTools"
+    viewer = shutil.which("pyi-archive_viewer")
+    cmd = [viewer] if viewer else [PYTHON, "-m", "PyInstaller.utils.cliutils.archive_viewer"]
+    result = subprocess.run([*cmd, "--list", "--brief", str(exe_path)], capture_output=True, text=True, check=True)
+    return [line.strip() for line in result.stdout.splitlines()]
+
+
+def _exe_is_clean(exe_path: Path) -> bool:
+    """Check that no local file is in the binary. A failed check counts as not clean."""
+    try:
+        names = _list_exe_contents(exe_path)
+    except (OSError, subprocess.CalledProcessError) as e:
+        print(f"\n  ERROR: Could not list the contents of {exe_path.name}: {e}")
+        return False
+    if not any(name.replace("\\", "/").startswith("libs/") for name in names):
+        print(f"\n  ERROR: The contents of {exe_path.name} do not show the libs folder.")
+        return False
+    local = find_local_files(names)
+    if local:
+        print(f"\n  ERROR: {exe_path.name} contains local files: {', '.join(local)}")
+        return False
+    return True
+
+
+def _remove_built_exe() -> None:
+    """Remove the built binaries from dist/, so that a bad one cannot be released."""
+    for name in ["HoonyTools.exe", "HoonyTools", "HoonyTools.app"]:
+        path = SOURCE_DIR / "dist" / name
+        if path.is_dir():
+            shutil.rmtree(path)
+        elif path.exists():
+            path.unlink()
+
+
 def _clean_staging_dir(staging: Path) -> None:
-    """Remove __pycache__, .gitkeep, *.pyc, and config.ini from staging."""
+    """Remove __pycache__, .gitkeep, *.pyc and local files from staging."""
     # Remove directories
     for dirpath, dirnames, _ in os.walk(staging, topdown=False):
         for dname in dirnames:
@@ -169,11 +239,10 @@ def _clean_staging_dir(staging: Path) -> None:
             if fname in CLEANUP_FILES or fpath.suffix == ".pyc":
                 fpath.unlink(missing_ok=True)
 
-    # Remove specific files
-    for rel in CLEANUP_SPECIFIC:
-        target = staging / rel
-        if target.exists():
-            target.unlink()
+    # Remove local files (saved logins, settings, logs)
+    names = [p.relative_to(staging).as_posix() for p in staging.rglob("*") if p.is_file()]
+    for name in find_local_files(names):
+        (staging / name).unlink()
 
 
 def _create_zip(source_dir: Path, zip_path: Path, arc_prefix: str) -> None:
@@ -215,11 +284,16 @@ def cmd_exe(version: str | None = None) -> bool:
     sep = get_add_data_sep()
     icon = get_icon_arg()
 
+    # Bundle a cleaned copy, never the working folders themselves
+    _print_step("Staging a clean copy of the project folders...")
+    staging = SOURCE_DIR / "build" / "exe_staging"
+    _stage_folders(staging)
+
     add_data = []
     for folder in FOLDERS_TO_COPY:
-        folder_path = SOURCE_DIR / folder
+        folder_path = staging / folder
         if folder_path.is_dir():
-            add_data.extend(["--add-data", f"{folder}{sep}{folder}"])
+            add_data.extend(["--add-data", f"{folder_path}{sep}{folder}"])
 
     cmd = [
         *pyinst,
@@ -235,7 +309,7 @@ def cmd_exe(version: str | None = None) -> bool:
     _print_step("Running PyInstaller...")
     print(f"  Command: {' '.join(cmd)}\n")
 
-    result = subprocess.run(cmd, cwd=str(SOURCE_DIR))
+    result = subprocess.run(cmd, cwd=str(SOURCE_DIR), check=False)
 
     if result.returncode != 0:
         print("\n  ERROR: PyInstaller failed.")
@@ -252,6 +326,12 @@ def cmd_exe(version: str | None = None) -> bool:
         exe_path = SOURCE_DIR / "dist" / "HoonyTools"
 
     if exe_path.exists():
+        _print_step("Checking the contents of the binary...")
+        if not _exe_is_clean(exe_path):
+            _remove_built_exe()
+            print("  The binary was removed from dist/.")
+            return False
+
         # Clean up .spec file on success
         spec = SOURCE_DIR / "HoonyTools.spec"
         if spec.exists():
@@ -293,19 +373,11 @@ def cmd_package(version: str) -> bool:
     zip_name = f"HoonyTools_v{version}_python.zip"
     zip_path = dist_dir / zip_name
 
-    # Prepare staging directory
-    if staging.exists():
-        shutil.rmtree(staging, ignore_errors=True)
-    staging.mkdir(parents=True, exist_ok=True)
     dist_dir.mkdir(parents=True, exist_ok=True)
 
     # Copy folders
     _print_step("Copying source folders...")
-    for folder in FOLDERS_TO_COPY:
-        src = SOURCE_DIR / folder
-        dst = staging / folder
-        if src.is_dir():
-            shutil.copytree(src, dst, dirs_exist_ok=True)
+    _stage_folders(staging)
 
     # Copy root files
     _print_step("Copying root files...")
@@ -313,10 +385,6 @@ def cmd_package(version: str) -> bool:
         src = SOURCE_DIR / fname
         if src.is_file():
             shutil.copy2(src, staging / fname)
-
-    # Clean staging
-    _print_step("Cleaning staging directory...")
-    _clean_staging_dir(staging)
 
     # Remove old ZIP if exists
     if zip_path.exists():

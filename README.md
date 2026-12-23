@@ -334,6 +334,8 @@ Running `python build_pkg.py 2.2.2` produces two release ZIPs in `dist/`:
 | `HoonyTools_v2.2.2.zip` | `HoonyTools.exe` + `README.md` + `LICENSE.md` | End users |
 | `HoonyTools_v2.2.2_python.zip` | Full Python source tree | Developers / PYW users |
 
+Files that belong to your machine (`libs/config.ini`, `.env` files, logs) are left out of both, and the build fails if one is found inside the EXE.
+
 > A Windows-specific `build_exe.bat` is also available for building the EXE only.
 
 ---
