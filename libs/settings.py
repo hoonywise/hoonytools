@@ -11,7 +11,7 @@ import ctypes
 import sys
 
 from libs.paths import PROJECT_PATH as BASE_PATH
-from libs import session
+from libs import password_store, session
 from libs.compat import Button
 
 # Constants
@@ -100,12 +100,10 @@ def _is_dark_mode():
 # --------------------------------------------------------------------------
 def _load_config():
     """Load and return ConfigParser with current config.ini contents."""
-    cfg = ConfigParser()
     try:
-        cfg.read(CONFIG_PATH)
+        return session.load_config()
     except Exception:
-        pass
-    return cfg
+        return ConfigParser()
 
 
 # --------------------------------------------------------------------------
@@ -120,6 +118,96 @@ def _save_config(cfg):
         return True
     except Exception:
         return False
+
+
+# --------------------------------------------------------------------------
+# Helpers: Logins on the Connections tab
+# --------------------------------------------------------------------------
+SCHEMAS = (('schema1', 'Schema 1'), ('schema2', 'Schema 2'))
+
+
+def login_change(loaded: session.SavedLogin | None, user: str, password: str, dsn: str) -> str:
+    """
+    Tell what OK or Apply has to do with the login of a schema.
+
+    Args:
+        loaded: The saved login that filled the fields
+        user, password, dsn: The fields as they are now
+
+    Returns:
+        "keep", "save", "forget" or "incomplete"
+    """
+    fields = (user, password, dsn)
+    # Unchanged fields are always fine, also if the saved password could not be read.
+    # But OK moves a password that is still in config.ini to the store.
+    if fields == ((loaded.user, loaded.password, loaded.dsn) if loaded else ('', '', '')):
+        return "save" if loaded and loaded.password and not loaded.in_store else "keep"
+    if not any(fields):
+        return "forget"
+    return "save" if all(fields) else "incomplete"
+
+
+def login_errors(logins: list[tuple[str, session.SavedLogin | None, tuple[str, str, str]]]) -> list[str]:
+    """
+    Check the logins before they are saved.
+
+    Args:
+        logins: For each schema its title, the saved login that filled the fields,
+            and the fields (user, password, dsn) as they are now
+
+    Returns:
+        What is wrong, in sentences for the user
+    """
+    errors = []
+    passwords = {}
+    for title, loaded, (user, password, dsn) in logins:
+        if login_change(loaded, user, password, dsn) == "incomplete":
+            errors.append(f"{title}: All fields (Username, Password, DSN) are required.")
+        elif password:
+            passwords.setdefault(password_store.entry_name(user, dsn), {})[title] = password
+    # One login has one password, and one entry in the store
+    for by_title in passwords.values():
+        if len(set(by_title.values())) > 1:
+            errors.append(f"{' and '.join(by_title)} have the same login, but different passwords.")
+    return errors
+
+
+def apply_login(
+    schema: str, loaded: session.SavedLogin | None, user: str, password: str, dsn: str
+) -> tuple[bool, str | None]:
+    """
+    Do what OK or Apply has to do with the login of a schema.
+
+    Only a changed login is written. The session follows the fields in any case:
+    a password may have become readable, and empty fields drop a mistyped login
+    that was never saved.
+
+    Returns:
+        Whether the session has a new login, and what could not be saved or removed
+    """
+    change = login_change(loaded, user, password, dsn)
+    problem = None
+    if change == "save":
+        problem = session.save_login(schema, user, password, dsn)
+    elif change == "forget":
+        problem = session.forget_login(schema)
+
+    if user and password and dsn:
+        in_use = session.get_credentials(schema) or {}
+        if (in_use.get('user'), in_use.get('password'), in_use.get('dsn')) != (user, password, dsn):
+            session.set_credentials(schema, {'user': user, 'password': password, 'dsn': dsn, 'save': True})
+            return True, problem
+    elif not (user or password or dsn):
+        session.clear_credentials(schema)
+    return False, problem
+
+
+def _login_fields(entry_refs, schema):
+    """Return (user, password, dsn) from the fields, or None if another tab is open."""
+    entries = [entry_refs.get(f'{schema}_{field}') for field in ('user', 'pass', 'dsn')]
+    if not all(entries):
+        return None
+    return tuple(entry.get().strip() for entry in entries)
 
 
 # --------------------------------------------------------------------------
@@ -167,13 +255,13 @@ def _build_connections_panel(parent_frame, entry_refs, button_frame):
         s1_pass_entry.config(show='' if s1_show_var.get() else '*')
 
     s1_show_check = tk.Checkbutton(schema1_frame, text="Show password", variable=s1_show_var, command=_toggle_s1_show)
-    s1_show_check.grid(row=2, column=1, sticky='w', pady=(0, 2))
+    s1_show_check.grid(row=3, column=1, sticky='w', pady=(0, 2))
 
     # Schema 1 - DSN
     s1_dsn_label = tk.Label(schema1_frame, text="DSN:")
-    s1_dsn_label.grid(row=3, column=0, sticky='e', padx=(0, 5), pady=2)
+    s1_dsn_label.grid(row=4, column=0, sticky='e', padx=(0, 5), pady=2)
     s1_dsn_entry = tk.Entry(schema1_frame, width=35)
-    s1_dsn_entry.grid(row=3, column=1, sticky='w', pady=2)
+    s1_dsn_entry.grid(row=4, column=1, sticky='w', pady=2)
     entry_refs['schema1_dsn'] = s1_dsn_entry
 
     # Schema 2 LabelFrame
@@ -202,33 +290,37 @@ def _build_connections_panel(parent_frame, entry_refs, button_frame):
         s2_pass_entry.config(show='' if s2_show_var.get() else '*')
 
     s2_show_check = tk.Checkbutton(schema2_frame, text="Show password", variable=s2_show_var, command=_toggle_s2_show)
-    s2_show_check.grid(row=2, column=1, sticky='w', pady=(0, 2))
+    s2_show_check.grid(row=3, column=1, sticky='w', pady=(0, 2))
 
     # Schema 2 - DSN
     s2_dsn_label = tk.Label(schema2_frame, text="DSN:")
-    s2_dsn_label.grid(row=3, column=0, sticky='e', padx=(0, 5), pady=2)
+    s2_dsn_label.grid(row=4, column=0, sticky='e', padx=(0, 5), pady=2)
     s2_dsn_entry = tk.Entry(schema2_frame, width=35)
-    s2_dsn_entry.grid(row=3, column=1, sticky='w', pady=2)
+    s2_dsn_entry.grid(row=4, column=1, sticky='w', pady=2)
     entry_refs['schema2_dsn'] = s2_dsn_entry
-
-    # Load saved values from config.ini
-    cfg = _load_config()
-
-    if cfg.has_section('schema1'):
-        s1_user_entry.insert(0, cfg.get('schema1', 'user', fallback=''))
-        s1_pass_entry.insert(0, cfg.get('schema1', 'password', fallback=''))
-        s1_dsn_entry.insert(0, cfg.get('schema1', 'dsn', fallback=''))
-
-    if cfg.has_section('schema2'):
-        s2_user_entry.insert(0, cfg.get('schema2', 'user', fallback=''))
-        s2_pass_entry.insert(0, cfg.get('schema2', 'password', fallback=''))
-        s2_dsn_entry.insert(0, cfg.get('schema2', 'dsn', fallback=''))
 
     # Collect all widgets for theme styling
     entries = [s1_user_entry, s1_pass_entry, s1_dsn_entry, s2_user_entry, s2_pass_entry, s2_dsn_entry]
     labels = [s1_user_label, s1_pass_label, s1_dsn_label, s2_user_label, s2_pass_label, s2_dsn_label]
     labelframes = [schema1_frame, schema2_frame]
     checkboxes = [s1_show_check, s2_show_check]
+
+    # Fill in what is saved. Row 2, below the password, is free for a note.
+    for (schema, _), frame in zip(SCHEMAS, labelframes, strict=True):
+        login = session.read_login(schema)
+        entry_refs[f'{schema}_loaded'] = login
+        if login is None:
+            continue
+        entry_refs[f'{schema}_user'].insert(0, login.user)
+        entry_refs[f'{schema}_pass'].insert(0, login.password)
+        entry_refs[f'{schema}_dsn'].insert(0, login.dsn)
+        if login.problem:
+            note = tk.Label(
+                frame, text="The saved password could not be read. Leave this empty to keep it.",
+                wraplength=240, justify='left')
+            note.grid(row=2, column=1, sticky='w')
+            labels.append(note)
+            entry_refs[f'{schema}_note'] = note
 
     # Store widgets for theme callback
     entry_refs['_conn_entries'] = entries
@@ -1213,33 +1305,12 @@ def show_settings(parent=None):
     # Button handlers
     def _validate():
         """Validate all entries. Returns True if valid."""
-        errors = []
-
-        # Check Schema 1 - all or nothing
-        s1_user = entry_refs.get('schema1_user')
-        s1_pass = entry_refs.get('schema1_pass')
-        s1_dsn = entry_refs.get('schema1_dsn')
-
-        if s1_user and s1_pass and s1_dsn:
-            s1_user_val = s1_user.get().strip()
-            s1_pass_val = s1_pass.get().strip()
-            s1_dsn_val = s1_dsn.get().strip()
-
-            if any([s1_user_val, s1_pass_val, s1_dsn_val]) and not all([s1_user_val, s1_pass_val, s1_dsn_val]):
-                errors.append("Schema 1: All fields (Username, Password, DSN) are required.")
-
-        # Check Schema 2 - all or nothing
-        s2_user = entry_refs.get('schema2_user')
-        s2_pass = entry_refs.get('schema2_pass')
-        s2_dsn = entry_refs.get('schema2_dsn')
-
-        if s2_user and s2_pass and s2_dsn:
-            s2_user_val = s2_user.get().strip()
-            s2_pass_val = s2_pass.get().strip()
-            s2_dsn_val = s2_dsn.get().strip()
-
-            if any([s2_user_val, s2_pass_val, s2_dsn_val]) and not all([s2_user_val, s2_pass_val, s2_dsn_val]):
-                errors.append("Schema 2: All fields (Username, Password, DSN) are required.")
+        logins = []
+        for schema, title in SCHEMAS:
+            fields = _login_fields(entry_refs, schema)
+            if fields:
+                logins.append((title, entry_refs.get(f'{schema}_loaded'), fields))
+        errors = login_errors(logins)
 
         if errors:
             messagebox.showerror("Validation Error", "\n".join(errors), parent=win)
@@ -1271,127 +1342,54 @@ def show_settings(parent=None):
                 pass
 
     def _save():
-        """Save to config.ini and update session memory."""
-        cfg = _load_config()
+        """Save the logins and update session memory.
 
-        # Get current values from entry fields
-        s1_user_val = ''
-        s1_pass_val = ''
-        s1_dsn_val = ''
-        s2_user_val = ''
-        s2_pass_val = ''
-        s2_dsn_val = ''
+        The other settings are saved as soon as they are changed (live preview).
+        """
+        new_logins = []
+        all_saved = True
+        for schema, title in SCHEMAS:
+            fields = _login_fields(entry_refs, schema)
+            if fields is None:
+                continue  # another tab is open: the logins stay as they are
+            loaded = entry_refs.get(f'{schema}_loaded')
+            change = login_change(loaded, *fields)
+            is_new, problem = apply_login(schema, loaded, *fields)
+            if is_new:
+                new_logins.append(schema)
+            if problem:
+                all_saved = False
+                if change == "save":
+                    messagebox.showwarning(
+                        "Password not saved",
+                        f"{title}: This login works until you close HoonyTools, "
+                        f"but the password was not saved.\n\n{problem}",
+                        parent=win)
+                else:
+                    messagebox.showwarning("Login not removed", f"{title}: {problem}", parent=win)
+            if change != "keep":
+                # Apply leaves the window open, so the next change starts from here
+                loaded = entry_refs[f'{schema}_loaded'] = session.read_login(schema)
+                note = entry_refs.get(f'{schema}_note')
+                if note and not (loaded and loaded.problem):
+                    note.grid_remove()
 
-        # Save Schema 1
-        s1_user = entry_refs.get('schema1_user')
-        s1_pass = entry_refs.get('schema1_pass')
-        s1_dsn = entry_refs.get('schema1_dsn')
-
-        if s1_user and s1_pass and s1_dsn:
-            # Entry widgets exist (on Connections tab) - read from them
-            s1_user_val = s1_user.get().strip()
-            s1_pass_val = s1_pass.get().strip()
-            s1_dsn_val = s1_dsn.get().strip()
-        else:
-            # Entry widgets don't exist (on different tab) - preserve existing config.ini values
-            if cfg.has_section('schema1'):
-                s1_user_val = cfg.get('schema1', 'user', fallback='')
-                s1_pass_val = cfg.get('schema1', 'password', fallback='')
-                s1_dsn_val = cfg.get('schema1', 'dsn', fallback='')
-
-        if s1_user_val or s1_pass_val or s1_dsn_val:
-            if not cfg.has_section('schema1'):
-                cfg.add_section('schema1')
-            cfg.set('schema1', 'user', s1_user_val)
-            cfg.set('schema1', 'password', s1_pass_val)
-            cfg.set('schema1', 'dsn', s1_dsn_val)
-        else:
-            # Clear section if all empty
-            if cfg.has_section('schema1'):
-                cfg.remove_section('schema1')
-
-        # Save Schema 2
-        s2_user = entry_refs.get('schema2_user')
-        s2_pass = entry_refs.get('schema2_pass')
-        s2_dsn = entry_refs.get('schema2_dsn')
-
-        if s2_user and s2_pass and s2_dsn:
-            # Entry widgets exist (on Connections tab) - read from them
-            s2_user_val = s2_user.get().strip()
-            s2_pass_val = s2_pass.get().strip()
-            s2_dsn_val = s2_dsn.get().strip()
-        else:
-            # Entry widgets don't exist (on different tab) - preserve existing config.ini values
-            if cfg.has_section('schema2'):
-                s2_user_val = cfg.get('schema2', 'user', fallback='')
-                s2_pass_val = cfg.get('schema2', 'password', fallback='')
-                s2_dsn_val = cfg.get('schema2', 'dsn', fallback='')
-
-        if s2_user_val or s2_pass_val or s2_dsn_val:
-            if not cfg.has_section('schema2'):
-                cfg.add_section('schema2')
-            cfg.set('schema2', 'user', s2_user_val)
-            cfg.set('schema2', 'password', s2_pass_val)
-            cfg.set('schema2', 'dsn', s2_dsn_val)
-        else:
-            # Clear section if all empty
-            if cfg.has_section('schema2'):
-                cfg.remove_section('schema2')
-
-        # Note: Theme settings are saved automatically via gui_utils.set_theme()
-        # when the user changes the dropdown (live preview)
-
-        if _save_config(cfg):
-            # Update session memory so login dialog won't appear unnecessarily
-            _parent = entry_refs.get('_parent')
-
-            # Schema 1: Update or clear session credentials (critical - no silent failure)
-            if s1_user_val and s1_pass_val and s1_dsn_val:
-                session.set_credentials('schema1', {
-                    'user': s1_user_val,
-                    'password': s1_pass_val,
-                    'dsn': s1_dsn_val,
-                    'save': True
-                })
-            else:
-                session.clear_credentials('schema1')
-
-            # Schema 2: Update or clear session credentials (critical - no silent failure)
-            if s2_user_val and s2_pass_val and s2_dsn_val:
-                session.set_credentials('schema2', {
-                    'user': s2_user_val,
-                    'password': s2_pass_val,
-                    'dsn': s2_dsn_val,
-                    'save': True
-                })
-            else:
-                session.clear_credentials('schema2')
-
-            # Trigger object pane refresh in main GUI after credentials are saved
-            # This is non-critical and can fail gracefully
+        # Refresh the object panes of new logins. Not critical, so it can fail quietly.
+        for schema in new_logins:
             try:
-                if _parent:
-                    if hasattr(_parent, '_refresh_schema1') and s1_user_val and s1_pass_val and s1_dsn_val:
-                        _parent._refresh_schema1()
-                    if hasattr(_parent, '_refresh_schema2') and s2_user_val and s2_pass_val and s2_dsn_val:
-                        _parent._refresh_schema2()
+                getattr(entry_refs.get('_parent'), f'_refresh_{schema}')()
             except Exception:
                 pass
 
-            # Note: Theme changes are applied live via gui_utils.set_theme()
-            # No sync needed here anymore
-
-            # Show non-invasive confirmation message in status bar
+        if all_saved:
             _show_status_message("Settings saved")
-            return True
         else:
-            _show_status_message("Failed to save settings", error=True)
-            return False
+            _show_status_message("Not everything was saved", error=True)
 
     def _on_ok():
         if _validate():
-            if _save():
-                win.destroy()
+            _save()
+            win.destroy()
 
     def _on_cancel():
         # Restore original theme if it was changed
@@ -1412,22 +1410,23 @@ def show_settings(parent=None):
 
     def _on_apply():
         if _validate():
-            if _save():
-                # Update original values to match what was just saved
-                # so Cancel/X won't revert these changes
-                from libs import gui_utils
-                entry_refs['_original_theme'] = gui_utils.get_current_theme()
-                
-                # Read back splash settings from config
-                cfg = _load_config()
-                try:
-                    entry_refs['_original_splash_enabled'] = cfg.getboolean('Appearance', 'splash_enabled')
-                except Exception:
-                    pass
-                try:
-                    entry_refs['_original_splash_opacity'] = cfg.getfloat('Appearance', 'splash_opacity')
-                except Exception:
-                    pass
+            _save()
+
+            # Update original values to match what was just saved
+            # so Cancel/X won't revert these changes
+            from libs import gui_utils
+            entry_refs['_original_theme'] = gui_utils.get_current_theme()
+
+            # Read back splash settings from config
+            cfg = _load_config()
+            try:
+                entry_refs['_original_splash_enabled'] = cfg.getboolean('Appearance', 'splash_enabled')
+            except Exception:
+                pass
+            try:
+                entry_refs['_original_splash_opacity'] = cfg.getfloat('Appearance', 'splash_opacity')
+            except Exception:
+                pass
 
     # Create buttons
     btn_ok = Button(button_frame, text="OK", width=8, command=_on_ok)

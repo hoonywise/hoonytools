@@ -207,8 +207,8 @@ def _list_exe_contents(exe_path: Path) -> list[str]:
     return [line.strip() for line in result.stdout.splitlines()]
 
 
-def _exe_is_clean(exe_path: Path) -> bool:
-    """Check that no local file is in the binary. A failed check counts as not clean."""
+def _exe_is_good(exe_path: Path) -> bool:
+    """Check that no local file is in the binary, and that keyring is. A failed check counts as bad."""
     try:
         names = _list_exe_contents(exe_path)
     except (OSError, subprocess.CalledProcessError) as e:
@@ -220,6 +220,10 @@ def _exe_is_clean(exe_path: Path) -> bool:
     local = find_local_files(names)
     if local:
         print(f"\n  ERROR: {exe_path.name} contains local files: {', '.join(local)}")
+        return False
+    # The app starts without keyring, but then it cannot save passwords
+    if not any(re.match(r"keyring-[^/\\]*\.dist-info", name) for name in names):
+        print("\n  ERROR: keyring is not in the EXE. Run pip install -r requirements.txt first.")
         return False
     return True
 
@@ -333,7 +337,7 @@ def cmd_exe(version: str | None = None) -> bool:
 
     if exe_path.exists():
         _print_step("Checking the contents of the binary...")
-        if not _exe_is_clean(exe_path):
+        if not _exe_is_good(exe_path):
             _remove_built_exe()
             print("  The binary was removed from dist/.")
             return False

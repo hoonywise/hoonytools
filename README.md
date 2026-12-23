@@ -69,7 +69,8 @@ HoonyTools/
 ├── requirements.txt                # (Optional) Python modules if running from source)
 ├── build_pkg.py                    # Cross-platform build & package script
 ├── libs/                           # Shared utility modules (Oracle, config, logging, etc.)
-│   ├── config.ini                  # Created at first login if "Save password" is checked
+│   ├── config.ini                  # Your settings and saved logins, without the passwords
+│   ├── password_store.py           # Saved passwords in the credential store of the system
 │   ├── paths.py                    # Filepaths for domain-specific folders
 │   ├── mv_log_utils.py             # MV log detection helpers used by loaders and tools
 │   ├── pk_designate_settings.json  # Created when PK Designator settings are saved
@@ -122,6 +123,7 @@ pip install -r requirements.txt
 This installs all required libraries including:
 
 - `oracledb` (for Oracle connectivity)
+- `keyring` (for saved passwords; without it HoonyTools works, but cannot save new ones)
 - `pandas`, `openpyxl` (for Excel/CSV processing)
 - `pystray`, `Pillow` (for GUI tray features and icon support)
 - `pywin32` (Windows only — installed automatically via platform marker)
@@ -255,7 +257,7 @@ You can run as often as needed — no admin rights or elevated privileges requir
 - Access via `File → Settings` or keyboard shortcut `Ctrl+Alt+S`.
 - **Connections**: Configure Schema 1 (User) and Schema 2 (DWH) database credentials:
   - Enter Username, Password, and DSN for each schema
-  - Credentials are saved to `libs/config.ini` and loaded into session memory
+  - Passwords are saved in the credential store of your system, username and DSN in `libs/config.ini`
   - Eliminates login popups when credentials are pre-configured
 - **Appearance**: Theme selection and splash screen controls
 
@@ -285,8 +287,25 @@ Once configured:
 - Object panes will auto-refresh on startup using saved credentials
 - Tools will connect automatically without prompting for login
 - To update credentials later, simply return to Settings
+- To remove a saved login, clear its three fields and click **OK**. This also removes the password from the credential store, unless the other schema uses the same login
 
-> **Tip:** You can also check "Save password" in the login popup when prompted. This saves credentials to `libs/config.ini` for future sessions.
+> **Tip:** You can also check "Save password" in the login popup when prompted. This saves the login for future sessions in the same way.
+
+### Where passwords are saved
+
+HoonyTools saves passwords in the credential store of your system, not in a file:
+
+| System | Credential store |
+|--------|------------------|
+| Windows | Credential Manager |
+| macOS | Keychain (it may ask for permission, also after a Python update) |
+| Linux | Secret Service, such as KWallet or GNOME Keyring |
+
+The entries belong to `HoonyTools` and are named after the login, for example `SCOTT@MYDB`.
+
+- **Updating from v2.2.4 or older:** a password that is still in `libs/config.ini` is moved to the credential store at the first start. The log pane shows a line for each one. People who share one HoonyTools folder are asked for the password once.
+- **If the store cannot be used** (locked, no permission, or `keyring` is not installed): HoonyTools starts, asks for the login when a tool needs it, and keeps it until you close the app. A new password is never written to the file instead.
+- **A password typed into `libs/config.ini` by hand** (`password = ...`) still works and is moved to the store at the next start. This is not recommended: files get copied, synced and shared.
 
 ---
 
@@ -346,14 +365,14 @@ Files that belong to your machine (`libs/config.ini`, `.env` files, logs) are le
 - You must be connected to your institution’s network or VPN if the Oracle database is not publicly accessible.
 - All tools require a valid Oracle **DSN (Data Source Name)** such as `DWHDB_DB`. You may define your own DSN in `tnsnames.ora` to point to your organization’s database.
   - The first time you run a tool that connects to Oracle, you will be prompted for your **username, password, and DSN**.  
-  - A **"Save password"** checkbox is available in the login popup. If checked, your credentials will be saved in `libs/config.ini` for future GUI launches. If unchecked, it will only store for the duration of the current session.
+  - A **"Save password"** checkbox is available in the login popup. If checked, your password will be saved in the credential store of your system for future GUI launches. If unchecked, it will only store for the duration of the current session, and a saved login is removed.
   - The Object Cleanup tool is destructive; when in doubt, take a backup or verify with your DBA before dropping objects or constraints.
 - **Use caution when working with production databases**. Certain tools (e.g., loaders and Object Cleanup) can delete and overwrite data.
 - For best results, always review your files before running a loader, and monitor the logging window for any errors or warnings.
 
 > **Note:** This toolset interacts directly with the Oracle Data Warehouse (DWH). Ensure you understand the impact of any actions, particularly when loading data with loaders or using cleanup tools.
 
-> **Tip:** To reset your saved DWH credentials (e.g., if the DSN or password changes), simply delete the `libs/config.ini` file. The next time you launch a DWH-related tool, HoonyTools will prompt you to enter new login information and ask whether to save it again.
+> **Tip:** To change or remove a saved login (e.g., if the DSN or password changes), use `File → Settings` → **Connections**. Deleting `libs/config.ini` is not enough: the password would stay in the credential store.
 
 ---
 

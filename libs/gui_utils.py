@@ -895,7 +895,7 @@ def load_theme_from_config() -> None:
     try:
         config.read(config_path)
     except Exception as e:
-        logger.error(f"Failed to read config: {e}")
+        logger.error(f"Failed to read config: {type(e).__name__}")
         _current_theme = 'system_light'
         return
     
@@ -958,7 +958,7 @@ def save_theme_to_config(theme_key: str) -> None:
     try:
         config.read(config_path)
     except Exception as e:
-        logger.error(f"Failed to read config for saving: {e}")
+        logger.error(f"Failed to read config for saving: {type(e).__name__}")
         return
     
     # Ensure theme section exists
@@ -998,7 +998,7 @@ def load_custom_colors_from_config() -> Dict[str, str]:
     try:
         config.read(config_path)
     except Exception as e:
-        logger.error(f"Failed to read config for custom colors: {e}")
+        logger.error(f"Failed to read config for custom colors: {type(e).__name__}")
         return custom_colors
     
     if not config.has_section('theme'):
@@ -1032,7 +1032,7 @@ def save_custom_color_to_config(key: str, hex_value: str) -> None:
     try:
         config.read(config_path)
     except Exception as e:
-        logger.error(f"Failed to read config for custom color: {e}")
+        logger.error(f"Failed to read config for custom color: {type(e).__name__}")
         return
     
     # Ensure theme section exists
@@ -1062,7 +1062,7 @@ def save_all_custom_colors(colors: Dict[str, str]) -> None:
     try:
         config.read(config_path)
     except Exception as e:
-        logger.error(f"Failed to read config for custom colors: {e}")
+        logger.error(f"Failed to read config for custom colors: {type(e).__name__}")
         return
     
     # Ensure theme section exists
@@ -1126,7 +1126,7 @@ def load_picker_custom_colors() -> List[str]:
     try:
         config.read(config_path)
     except Exception as e:
-        logger.error(f"Failed to read config for picker custom colors: {e}")
+        logger.error(f"Failed to read config for picker custom colors: {type(e).__name__}")
         return custom_colors
     
     if not config.has_section('colorpicker'):
@@ -1161,7 +1161,7 @@ def save_picker_custom_colors(colors: List[str]) -> None:
     try:
         config.read(config_path)
     except Exception as e:
-        logger.error(f"Failed to read config for picker custom colors: {e}")
+        logger.error(f"Failed to read config for picker custom colors: {type(e).__name__}")
         return
     
     # Ensure colorpicker section exists

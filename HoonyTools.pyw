@@ -586,10 +586,11 @@ def launch_tool_gui():
         except Exception as e:
             print(f"âš ï¸ Failed to set taskbar icon: {e}")
 
-    # Load any saved credentials from config.ini (no mandatory login)
+    # Load any saved logins (no mandatory login)
     # Users will be prompted on-demand when they use tools or refresh
+    login_notices = []
     try:
-        session.load_saved_credentials()
+        login_notices = session.load_saved_credentials()
     except Exception:
         pass
     
@@ -1869,6 +1870,8 @@ def launch_tool_gui():
         logging.getLogger(mod).setLevel(logging.INFO)
 
     stream_logs()
+    for notice in login_notices:
+        logger.info(notice)
     
     # âœ… Validate after GUI + log area are ready
     if not validate_required_folders():

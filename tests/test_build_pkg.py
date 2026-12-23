@@ -33,7 +33,7 @@ def project(tmp_path, monkeypatch):
     """A small project laid out like HoonyTools, with local files on the build machine."""
     # PyInstaller splits --add-data at a colon, which a folder name may contain outside Windows.
     root = tmp_path / ("project" if build_pkg.IS_WINDOWS else "release:2026")
-    files = {**LOCAL_FILES, **RELEASE_FILES, "HoonyTools.pyw": "print('hello')\n", "README.md": "readme\n"}
+    files = {**LOCAL_FILES, **RELEASE_FILES, "HoonyTools.pyw": "import keyring\n", "README.md": "readme\n"}
     for name, text in files.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -82,6 +82,19 @@ def test_exe_with_a_local_file_inside_fails_the_build_and_is_removed(project, mo
     assert "contains local files: libs/config.ini" in capsys.readouterr().out
     assert not built_exe(project).exists()
     assert list((project / "dist").glob("*.zip")) == []
+
+
+def test_exe_without_keyring_fails_the_build_and_is_removed(project, capsys):
+    """Without this, a build machine that lacks keyring makes an EXE that cannot save passwords."""
+    pytest.importorskip("PyInstaller")
+    (project / "HoonyTools.pyw").write_text("print('hello')\n", encoding="utf-8")
+
+    assert not build_pkg.cmd_exe(version="9.9.9")
+
+    output = capsys.readouterr().out
+    assert "keyring is not in the EXE" in output
+    assert "pip install -r requirements.txt" in output
+    assert not built_exe(project).exists()
 
 
 def test_exe_check_copes_with_names_in_another_encoding(project, monkeypatch):
