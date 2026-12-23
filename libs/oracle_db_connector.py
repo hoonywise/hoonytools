@@ -98,6 +98,10 @@ def _show_login_dialog(schema='schema1', parent=None):
     import tkinter as tk
     from tkinter import messagebox, Toplevel
     
+    # Before the window opens: the system may ask to unlock the credential store,
+    # and this window would be on top of that question
+    saved = session.read_login(schema)
+
     # Create dialog window
     try:
         login_window = Toplevel(parent) if parent is not None else Toplevel()
@@ -175,7 +179,6 @@ def _show_login_dialog(schema='schema1', parent=None):
     dsn_entry.grid(row=2, column=1)
 
     # Fill in what is saved for this schema
-    saved = session.read_login(schema)
     saved_user = saved.user if saved else ""
     saved_pwd = saved.password if saved else ""
     saved_dsn = saved.dsn if saved else ""

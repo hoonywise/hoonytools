@@ -148,6 +148,36 @@ def login_change(loaded: session.SavedLogin | None, user: str, password: str, ds
     return "save" if all(fields) else "incomplete"
 
 
+def apply_login(
+    schema: str, loaded: session.SavedLogin | None, user: str, password: str, dsn: str
+) -> tuple[bool, str | None]:
+    """
+    Do what OK or Apply has to do with the login of a schema.
+
+    Only a changed login is written. The session follows the fields in any case:
+    a password may have become readable, and empty fields drop a mistyped login
+    that was never saved.
+
+    Returns:
+        Whether the session has a new login, and what could not be saved or removed
+    """
+    change = login_change(loaded, user, password, dsn)
+    problem = None
+    if change == "save":
+        problem = session.save_login(schema, user, password, dsn)
+    elif change == "forget":
+        problem = session.forget_login(schema)
+
+    if user and password and dsn:
+        in_use = session.get_credentials(schema) or {}
+        if (in_use.get('user'), in_use.get('password'), in_use.get('dsn')) != (user, password, dsn):
+            session.set_credentials(schema, {'user': user, 'password': password, 'dsn': dsn, 'save': True})
+            return True, problem
+    elif not (user or password or dsn):
+        session.clear_credentials(schema)
+    return False, problem
+
+
 def _login_fields(entry_refs, schema):
     """Return (user, password, dsn) from the fields, or None if another tab is open."""
     entries = [entry_refs.get(f'{schema}_{field}') for field in ('user', 'pass', 'dsn')]
@@ -261,9 +291,12 @@ def _build_connections_panel(parent_frame, entry_refs, button_frame):
         entry_refs[f'{schema}_pass'].insert(0, login.password)
         entry_refs[f'{schema}_dsn'].insert(0, login.dsn)
         if login.problem:
-            note = tk.Label(frame, text="The saved password could not be read. Leave this empty to keep it.")
+            note = tk.Label(
+                frame, text="The saved password could not be read. Leave this empty to keep it.",
+                wraplength=240, justify='left')
             note.grid(row=2, column=1, sticky='w')
             labels.append(note)
+            entry_refs[f'{schema}_note'] = note
 
     # Store widgets for theme callback
     entry_refs['_conn_entries'] = entries
@@ -1289,40 +1322,36 @@ def show_settings(parent=None):
 
         The other settings are saved as soon as they are changed (live preview).
         """
-        saved = []
+        new_logins = []
         all_saved = True
         for schema, title in SCHEMAS:
             fields = _login_fields(entry_refs, schema)
             if fields is None:
                 continue  # another tab is open: the logins stay as they are
-            user, password, dsn = fields
-            change = login_change(entry_refs.get(f'{schema}_loaded'), user, password, dsn)
-
-            if change == "save":
-                problem = session.save_login(schema, user, password, dsn)
-                # Also if it was not saved: the login works until the app is closed
-                session.set_credentials(schema, {'user': user, 'password': password, 'dsn': dsn, 'save': True})
-                saved.append(schema)
-                if problem:
-                    all_saved = False
+            loaded = entry_refs.get(f'{schema}_loaded')
+            change = login_change(loaded, *fields)
+            is_new, problem = apply_login(schema, loaded, *fields)
+            if is_new:
+                new_logins.append(schema)
+            if problem:
+                all_saved = False
+                if change == "save":
                     messagebox.showwarning(
                         "Password not saved",
                         f"{title}: This login works until you close HoonyTools, "
                         f"but the password was not saved.\n\n{problem}",
                         parent=win)
-            elif change == "forget":
-                problem = session.forget_login(schema)
-                session.clear_credentials(schema)
-                if problem:
-                    all_saved = False
+                else:
                     messagebox.showwarning("Login not removed", f"{title}: {problem}", parent=win)
-            else:
-                continue
-            # Apply leaves the window open, so the next change starts from here
-            entry_refs[f'{schema}_loaded'] = session.read_login(schema)
+            if change != "keep":
+                # Apply leaves the window open, so the next change starts from here
+                loaded = entry_refs[f'{schema}_loaded'] = session.read_login(schema)
+                note = entry_refs.get(f'{schema}_note')
+                if note and not (loaded and loaded.problem):
+                    note.grid_remove()
 
         # Refresh the object panes of new logins. Not critical, so it can fail quietly.
-        for schema in saved:
+        for schema in new_logins:
             try:
                 getattr(entry_refs.get('_parent'), f'_refresh_{schema}')()
             except Exception:
