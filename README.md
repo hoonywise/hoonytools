@@ -123,7 +123,7 @@ pip install -r requirements.txt
 This installs all required libraries including:
 
 - `oracledb` (for Oracle connectivity)
-- `keyring` (for saved passwords; without it HoonyTools works, but asks for the password at every start)
+- `keyring` (for saved passwords; without it HoonyTools works, but cannot save new ones)
 - `pandas`, `openpyxl` (for Excel/CSV processing)
 - `pystray`, `Pillow` (for GUI tray features and icon support)
 - `pywin32` (Windows only — installed automatically via platform marker)
@@ -287,7 +287,7 @@ Once configured:
 - Object panes will auto-refresh on startup using saved credentials
 - Tools will connect automatically without prompting for login
 - To update credentials later, simply return to Settings
-- To remove a saved login, clear its three fields and click **OK**. This also removes the password from the credential store
+- To remove a saved login, clear its three fields and click **OK**. This also removes the password from the credential store, unless the other schema uses the same login
 
 > **Tip:** You can also check "Save password" in the login popup when prompted. This saves the login for future sessions in the same way.
 

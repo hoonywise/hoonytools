@@ -1,5 +1,6 @@
 """Tests for reading, saving and forgetting a login in libs/session.py."""
 
+import os
 import sys
 
 import pytest
@@ -100,7 +101,6 @@ def test_an_entry_used_by_the_other_schema_stays(store, config, action):
 
 
 def test_failed_save_keeps_no_password_in_the_file(store, config):
-    config.write(MARKED)
     store.error = KeyringLocked()
 
     problem = session.save_login("schema1", "SCOTT", "secret", "MYDB")
@@ -108,6 +108,23 @@ def test_failed_save_keeps_no_password_in_the_file(store, config):
     assert problem
     assert "KeyringLocked" in problem
     assert config.section("schema1") == {"user": "SCOTT", "dsn": "MYDB"}
+
+
+def test_a_locked_store_does_not_make_the_app_forget_the_saved_login(store, config):
+    """Nobody can tell whether the typed password is the saved one, and it usually is."""
+    config.write(MARKED)
+    store.entries[ENTRY] = "secret"
+    store.error = KeyringLocked()
+
+    problem = session.save_login("schema1", "SCOTT", "secret", "MYDB")
+
+    assert problem
+    assert "KeyringLocked" in problem
+    assert config.text() == MARKED
+    store.error = None
+    login = session.read_login("schema1")
+    assert login is not None
+    assert login.password == "secret"
 
 
 def test_failed_save_drops_an_outdated_password_from_the_file(store, config):
@@ -175,8 +192,50 @@ def test_a_file_that_cannot_be_written_is_a_problem(config, monkeypatch):
     config.write(MARKED)
     monkeypatch.setattr(session, "_write_config", fail)
 
-    assert session.save_login("schema1", "SCOTT", "new", "MYDB")
+    assert session.save_login("schema1", "ADAMS", "new", "MYDB")
     assert session.forget_login("schema1")
+
+
+@pytest.mark.parametrize("before", [{}, {("HoonyTools", "ADAMS@MYDB"): "of another copy of the app"}])
+def test_a_failed_save_leaves_the_store_as_it_was(store, config, monkeypatch, before):
+    def fail(cfg):
+        raise PermissionError
+
+    config.write(MARKED)
+    store.entries.update({ENTRY: "secret", **before})
+    monkeypatch.setattr(session, "_write_config", fail)
+
+    assert session.save_login("schema1", "ADAMS", "new", "MYDB")
+
+    assert store.entries == {ENTRY: "secret", **before}
+
+
+def test_a_new_password_for_the_saved_login_does_not_need_the_file(store, config, monkeypatch):
+    def fail(cfg):
+        raise PermissionError
+
+    config.write(MARKED)
+    store.entries[ENTRY] = "old"
+    monkeypatch.setattr(session, "_write_config", fail)
+
+    assert session.save_login("schema1", "SCOTT", "new", "MYDB") is None
+
+    assert store.entries == {ENTRY: "new"}
+
+
+def test_what_another_copy_saves_in_the_meantime_is_kept(store, config, monkeypatch):
+    real_set = store.set_password
+
+    def set_while_another_copy_saves(service, username, password):
+        real_set(service, username, password)
+        config.write(MARKED.replace("schema1", "schema2"))
+
+    monkeypatch.setattr(store, "set_password", set_while_another_copy_saves)
+
+    session.save_login("schema1", "ADAMS", "new", "MYDB")
+
+    assert config.section("schema1")["user"] == "ADAMS"
+    assert config.section("schema2")["user"] == "SCOTT"
 
 
 def refuse_to_write(service, username, password):
@@ -228,6 +287,19 @@ def test_a_write_that_breaks_off_leaves_the_file_as_it_was(config, monkeypatch):
     assert [path.name for path in config.path.parent.iterdir()] == ["config.ini"]
 
 
+def test_a_first_write_that_breaks_off_leaves_no_file(config, monkeypatch):
+    """Half a file could not be read, and nothing could be saved any more."""
+    def break_off(self, file, space_around_delimiters=True):
+        file.write("[sche")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(session.ConfigParser, "write", break_off)
+
+    assert session.save_login("schema1", "SCOTT", "secret", "MYDB")
+
+    assert list(config.path.parent.iterdir()) == []
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no such file modes")
 def test_the_file_keeps_its_access_rights(config):
     config.write(MARKED)
@@ -263,13 +335,12 @@ def test_a_linked_file_is_changed_where_it_really_is(store, config, tmp_path):
     assert config.path.is_symlink()
 
 
-def test_a_read_only_file_is_not_replaced(config):
+def test_a_read_only_file_is_not_replaced(config, monkeypatch):
     config.write(PLAIN)
-    config.path.chmod(0o444)
+    monkeypatch.setattr(session.os, "access", lambda path, mode: False)
 
     problem = session.save_login("schema2", "ADAMS", "new", "MYDB")
 
-    config.path.chmod(0o644)
     assert problem
     assert "PermissionError" in problem
     assert config.text() == PLAIN
@@ -285,3 +356,33 @@ def test_a_disk_without_file_modes_can_be_written(config, monkeypatch):
 
     assert session.save_login("schema1", "ADAMS", "new", "MYDB") is None
     assert config.section("schema1")["user"] == "ADAMS"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no such file modes")
+def test_the_new_file_is_private_while_it_is_written(config, monkeypatch):
+    """It can hold the password of the other schema."""
+    modes = []
+    real_write = session.ConfigParser.write
+
+    def write(self, file, space_around_delimiters=True):
+        modes.append(os.fstat(file.fileno()).st_mode & 0o777)
+        real_write(self, file, space_around_delimiters)
+
+    config.write(PLAIN)
+    monkeypatch.setattr(session.ConfigParser, "write", write)
+
+    session.save_login("schema2", "ADAMS", "new", "MYDB")
+
+    assert modes == [0o600]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no such file modes")
+def test_the_file_keeps_its_group(config, monkeypatch):
+    """In a shared folder the others have their access through the group."""
+    groups = []
+    monkeypatch.setattr(session.os, "chown", lambda path, user, group: groups.append((user, group)))
+    config.write(MARKED)
+
+    session.save_login("schema2", "ADAMS", "new", "MYDB")
+
+    assert groups == [(-1, config.path.stat().st_gid)]

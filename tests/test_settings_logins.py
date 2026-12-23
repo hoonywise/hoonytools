@@ -2,15 +2,16 @@
 
 import pytest
 from keyring.errors import KeyringLocked
-from logins import CREDS, ENTRY, MARKED
+from logins import CREDS, ENTRY, MARKED, PLAIN
 
-from libs import session
+from libs import session, settings
 from libs.session import SavedLogin
-from libs.settings import apply_login, login_change
+from libs.settings import apply_login, login_change, login_errors
 
 READ = SavedLogin("SCOTT", "MYDB", "secret", True, None)
 UNREAD = SavedLogin("SCOTT", "MYDB", "", True, "locked")
 NO_PASSWORD = SavedLogin("SCOTT", "MYDB", "", False, None)
+IN_FILE = SavedLogin("SCOTT", "MYDB", "secret", False, None)
 
 
 @pytest.mark.parametrize(
@@ -29,6 +30,7 @@ NO_PASSWORD = SavedLogin("SCOTT", "MYDB", "", False, None)
         (UNREAD, ("", "", ""), "forget"),
         (NO_PASSWORD, ("SCOTT", "", "MYDB"), "keep"),
         (NO_PASSWORD, ("SCOTT", "secret", "MYDB"), "save"),
+        (IN_FILE, ("SCOTT", "secret", "MYDB"), "save"),
     ],
 )
 def test_login_change(loaded, fields, expected):
@@ -97,3 +99,38 @@ def test_ok_with_an_unreadable_password_keeps_the_login_in_use():
     assert apply_login("schema1", UNREAD, "SCOTT", "", "MYDB") == (False, None)
 
     assert session.get_credentials("schema1") == CREDS
+
+
+def test_no_errors_for_complete_empty_and_unread_logins():
+    assert login_errors([("Schema 1", READ, ("SCOTT", "secret", "MYDB")), ("Schema 2", None, ("", "", ""))]) == []
+    assert login_errors([("Schema 1", READ, ("SCOTT", "secret", "MYDB")), ("Schema 2", UNREAD, ("SCOTT", "", "MYDB"))]) == []
+
+
+def test_an_incomplete_login_is_an_error():
+    assert login_errors([("Schema 1", None, ("SCOTT", "", "")), ("Schema 2", None, ("", "", ""))]) == [
+        "Schema 1: All fields (Username, Password, DSN) are required."
+    ]
+
+
+def test_two_passwords_for_one_login_are_an_error():
+    """One login has one password. Saving both would keep the last one only."""
+    errors = login_errors([("Schema 1", READ, ("SCOTT", "new", "MYDB")), ("Schema 2", READ, ("scott", "secret", "mydb"))])
+
+    assert errors == ["Schema 1 and Schema 2 have the same login, but different passwords."]
+
+
+def test_ok_moves_a_password_that_is_still_in_the_file(store, config):
+    config.write(PLAIN)
+    store.entries[ENTRY] = "outdated"
+
+    apply_login("schema1", IN_FILE, "SCOTT", "secret", "MYDB")
+
+    assert store.entries == {ENTRY: "secret"}
+    assert "secret" not in config.text()
+
+
+def test_settings_reads_the_file_in_any_encoding(config, monkeypatch):
+    monkeypatch.setattr("locale.getencoding", lambda: "cp1252")
+    config.path.write_bytes(MARKED.replace("SCOTT", "J\u00c4GER").encode("cp1252"))
+
+    assert settings._load_config().get("schema1", "user") == "J\u00c4GER"

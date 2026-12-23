@@ -69,7 +69,7 @@ def test_if_the_move_fails_the_file_stays_and_the_login_works(store, config):
     assert "KeyringLocked" in notices[0]
 
 
-def test_a_file_that_cannot_be_written_stays_and_the_login_works(config, monkeypatch):
+def test_a_file_that_cannot_be_written_stays_and_the_login_works(store, config, monkeypatch):
     config.write(PLAIN)
     monkeypatch.setattr(session, "_write_config", raise_permission_error)
 
@@ -79,6 +79,7 @@ def test_a_file_that_cannot_be_written_stays_and_the_login_works(config, monkeyp
     assert loaded_password() == "secret"
     assert len(notices) == 1
     assert "PermissionError" in notices[0]
+    assert store.entries == {}
 
 
 def test_an_unreadable_password_leaves_the_schema_disconnected(store, config):
@@ -195,3 +196,37 @@ def test_the_theme_code_does_not_put_lines_of_a_broken_file_in_the_log(config, m
     session.clear_unsaved_credentials()
 
     assert "secret" not in caplog.text
+
+
+def test_a_newer_password_in_the_store_is_not_overwritten(store, config):
+    """Another copy of the app saved it, and this config.ini is an old one."""
+    config.write(PLAIN.replace("secret", "outdated"))
+    store.entries[ENTRY] = "secret"
+
+    notices = session.load_saved_credentials()
+
+    assert store.entries == {ENTRY: "secret"}
+    assert "outdated" in config.text()
+    assert loaded_password() == "outdated"
+    assert len(notices) == 1
+    assert "different" in notices[0]
+    assert "outdated" not in notices[0]
+
+
+def test_a_store_that_fails_only_once_does_not_hide_a_different_password(store, config, monkeypatch):
+    real_get = store.get_password
+    answers = iter([KeyringLocked()])
+
+    def get(service, username):
+        error = next(answers, None)
+        if error:
+            raise error
+        return real_get(service, username)
+
+    config.write(MARKED + PLAIN.replace("schema1", "schema2").replace("secret", "outdated"))
+    store.entries[ENTRY] = "secret"
+    monkeypatch.setattr(store, "get_password", get)
+
+    session.load_saved_credentials()
+
+    assert store.entries == {ENTRY: "secret"}

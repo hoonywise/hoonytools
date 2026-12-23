@@ -274,7 +274,7 @@ class SavedLogin:
     problem: str | None  # why the password cannot be read
 
 
-def _load_config() -> ConfigParser:
+def load_config() -> ConfigParser:
     """Read config.ini. A missing file is empty, any other failure raises.
 
     ConfigParser.read() would skip a file that it cannot open, and the next
@@ -297,14 +297,22 @@ def _write_config(cfg: ConfigParser) -> None:
     """Write config.ini. Raises OSError, and then the old file is still complete."""
     path = CONFIG_PATH.resolve()  # a link stays a link
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists() and not os.access(path, os.W_OK):
+    exists = path.exists()
+    if exists and not os.access(path, os.W_OK):
         raise PermissionError(f"{path.name} is read-only")
+
+    # Private until it has the rights of the old file: that one can hold a password
+    mode = 0o600 if exists else 0o666
     new_file = path.with_name(f"config.ini.{os.getpid()}.tmp")
     try:
-        with open(new_file, 'w', encoding='utf-8') as f:
+        with open(new_file, 'w', encoding='utf-8', opener=lambda name, flags: os.open(name, flags, mode)) as f:
             cfg.write(f)
-        if path.exists():
-            with contextlib.suppress(OSError):  # some network drives have no file modes
+        if exists:
+            # Some network drives have no such rights
+            if hasattr(os, 'chown'):
+                with contextlib.suppress(OSError):
+                    os.chown(new_file, -1, path.stat().st_gid)
+            with contextlib.suppress(OSError):
                 shutil.copymode(path, new_file)
         os.replace(new_file, path)
     finally:
@@ -351,8 +359,12 @@ def _drop_unused_entry(cfg: ConfigParser, user: str, dsn: str) -> str | None:
     return None
 
 
-def _is_saved(cfg: ConfigParser, schema: str, user: str, password: str, dsn: str) -> bool:
-    """Tell whether exactly this login is already saved, in config.ini or in the store."""
+def _is_saved(cfg: ConfigParser, schema: str, user: str, password: str, dsn: str) -> bool | None:
+    """Tell whether exactly this login is already saved, in config.ini or in the store.
+
+    Returns:
+        True or False, or None if the store does not tell
+    """
     name = password_store.entry_name(user, dsn)
     if password_store.entry_name(_get(cfg, schema, 'user'), _get(cfg, schema, 'dsn')) != name:
         return False
@@ -362,7 +374,36 @@ def _is_saved(cfg: ConfigParser, schema: str, user: str, password: str, dsn: str
     try:
         return password_store.get_password(user, dsn) == password
     except password_store.StoreError:
-        return False
+        return None
+
+
+def _store_login(schema: str, user: str, password: str, dsn: str) -> ConfigParser:
+    """Put a password in the store and the marker in config.ini, or change nothing.
+
+    Returns:
+        config.ini as it is now
+
+    Raises:
+        StoreError, or one of _CONFIG_ERRORS
+    """
+    before = password_store.get_password(user, dsn)
+    password_store.set_password(user, dsn, password)
+    try:
+        # Read it now, not earlier: the store may have waited for an answer, and
+        # another copy of the app may have saved something in the meantime
+        cfg = load_config()
+        old_section = cfg.items(schema, raw=True) if cfg.has_section(schema) else None
+        _set_login(cfg, schema, user, dsn, in_store=True)
+        if cfg.items(schema, raw=True) != old_section:
+            _write_config(cfg)
+    except _CONFIG_ERRORS:
+        with contextlib.suppress(password_store.StoreError):
+            if before is None:
+                password_store.delete_password(user, dsn)
+            else:
+                password_store.set_password(user, dsn, before)
+        raise
+    return cfg
 
 
 def read_login(schema: str) -> SavedLogin | None:
@@ -375,7 +416,7 @@ def read_login(schema: str) -> SavedLogin | None:
         The login, or None if nothing is saved or config.ini cannot be read
     """
     try:
-        cfg = _load_config()
+        cfg = load_config()
     except _CONFIG_ERRORS as e:
         logger.debug(f"config.ini cannot be read ({type(e).__name__})")
         return None
@@ -399,7 +440,8 @@ def read_login(schema: str) -> SavedLogin | None:
 def save_login(schema: str, user: str, password: str, dsn: str) -> str | None:
     """Save a login: the password in the credential store, the rest in config.ini.
 
-    If the store fails, the password is not saved anywhere.
+    If the store fails, the password is not saved anywhere. If the file fails, the
+    store is as it was before.
 
     Args:
         schema: 'schema1' or 'schema2'
@@ -408,7 +450,7 @@ def save_login(schema: str, user: str, password: str, dsn: str) -> str | None:
         None if the login is saved, else the problem in a sentence for the user
     """
     try:
-        cfg = _load_config()
+        cfg = load_config()
     except _CONFIG_ERRORS as e:
         return f"config.ini cannot be read ({type(e).__name__})."
     old = (_get(cfg, schema, 'user'), _get(cfg, schema, 'dsn'))
@@ -416,17 +458,22 @@ def save_login(schema: str, user: str, password: str, dsn: str) -> str | None:
 
     problem = None
     try:
-        password_store.set_password(user, dsn, password)
+        cfg = _store_login(schema, user, password, dsn)
+    except _CONFIG_ERRORS as e:
+        return f"config.ini cannot be changed ({type(e).__name__})."
     except password_store.StoreError as e:
-        if _is_saved(cfg, schema, user, password, dsn):
-            return None
         problem = str(e)
-
-    _set_login(cfg, schema, user, dsn, in_store=problem is None)
-    try:
-        _write_config(cfg)
-    except OSError as e:
-        return problem or f"config.ini cannot be written ({type(e).__name__})."
+        saved = _is_saved(cfg, schema, user, password, dsn)
+        if saved:
+            return None
+        if saved is None:
+            return f"{problem} The password that was saved before stays as it is."
+        # What is saved is outdated now, and must not be used at the next start
+        _set_login(cfg, schema, user, dsn, in_store=False)
+        try:
+            _write_config(cfg)
+        except OSError:
+            return problem
 
     if old_in_store:
         left_over = _drop_unused_entry(cfg, *old)
@@ -445,7 +492,7 @@ def forget_login(schema: str) -> str | None:
         None if everything is removed, else the problem in a sentence for the user
     """
     try:
-        cfg = _load_config()
+        cfg = load_config()
     except _CONFIG_ERRORS as e:
         return f"config.ini cannot be read ({type(e).__name__})."
     old = (_get(cfg, schema, 'user'), _get(cfg, schema, 'dsn'))
@@ -467,10 +514,15 @@ def _move_password(schema: str, login: SavedLogin) -> str:
         What happened, for the log pane
     """
     try:
-        password_store.set_password(login.user, login.dsn, login.password)
-        cfg = _load_config()
-        _set_login(cfg, schema, login.user, login.dsn, in_store=True)
-        _write_config(cfg)
+        # Next to the marker, the password in the file was typed later and is the right
+        # one. Without it, the entry is from another copy of the app and may be newer.
+        if not load_config().has_option(schema, MARKER_OPTION):
+            in_store = password_store.get_password(login.user, login.dsn)
+            if in_store and in_store != login.password:
+                return (
+                    "The saved password stays in config.ini. The credential store has a different one for "
+                    "this login. Enter the right one in Settings, Connections, and click OK.")
+        _store_login(schema, login.user, login.password, login.dsn)
     except password_store.StoreError as e:
         return f"The saved password stays in config.ini. {e}"
     except _CONFIG_ERRORS as e:
@@ -488,7 +540,7 @@ def load_saved_credentials() -> list[str]:
     """
     global stored_credentials
     try:
-        _load_config()
+        load_config()
     except _CONFIG_ERRORS as e:
         return [f"The saved logins were not loaded: config.ini cannot be read ({type(e).__name__})."]
 

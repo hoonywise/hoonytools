@@ -73,3 +73,10 @@ password_saved = credential store
 
 ## Left to the builder
 The wording of the messages, the names of functions, and how the login sections are kept apart from the theme sections when the file is written.
+
+
+## Changed while building
+- **Two passwords for one login are never merged.** If the two schemas, or the file and the store, have different passwords for the same login, nothing is moved and the log pane says so. Settings refuses to save two different ones.
+- **A store that is only locked does not make the app forget a login.** If the store fails while a login is saved again and cannot tell what it holds, the saved password stays as it is. An outdated password is dropped only if it is known to be outdated.
+- **A save that fails halfway is undone,** in the store as well.
+- **OK in Settings with unchanged fields** writes nothing, except that it moves a password that is still in the file. The session takes the login that is shown.

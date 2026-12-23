@@ -11,7 +11,7 @@ import ctypes
 import sys
 
 from libs.paths import PROJECT_PATH as BASE_PATH
-from libs import session
+from libs import password_store, session
 from libs.compat import Button
 
 # Constants
@@ -100,12 +100,10 @@ def _is_dark_mode():
 # --------------------------------------------------------------------------
 def _load_config():
     """Load and return ConfigParser with current config.ini contents."""
-    cfg = ConfigParser()
     try:
-        cfg.read(CONFIG_PATH)
+        return session.load_config()
     except Exception:
-        pass
-    return cfg
+        return ConfigParser()
 
 
 # --------------------------------------------------------------------------
@@ -140,12 +138,38 @@ def login_change(loaded: session.SavedLogin | None, user: str, password: str, ds
         "keep", "save", "forget" or "incomplete"
     """
     fields = (user, password, dsn)
-    # Unchanged fields are always fine, also if the saved password could not be read
+    # Unchanged fields are always fine, also if the saved password could not be read.
+    # But OK moves a password that is still in config.ini to the store.
     if fields == ((loaded.user, loaded.password, loaded.dsn) if loaded else ('', '', '')):
-        return "keep"
+        return "save" if loaded and loaded.password and not loaded.in_store else "keep"
     if not any(fields):
         return "forget"
     return "save" if all(fields) else "incomplete"
+
+
+def login_errors(logins: list[tuple[str, session.SavedLogin | None, tuple[str, str, str]]]) -> list[str]:
+    """
+    Check the logins before they are saved.
+
+    Args:
+        logins: For each schema its title, the saved login that filled the fields,
+            and the fields (user, password, dsn) as they are now
+
+    Returns:
+        What is wrong, in sentences for the user
+    """
+    errors = []
+    passwords = {}
+    for title, loaded, (user, password, dsn) in logins:
+        if login_change(loaded, user, password, dsn) == "incomplete":
+            errors.append(f"{title}: All fields (Username, Password, DSN) are required.")
+        elif password:
+            passwords.setdefault(password_store.entry_name(user, dsn), {})[title] = password
+    # One login has one password, and one entry in the store
+    for by_title in passwords.values():
+        if len(set(by_title.values())) > 1:
+            errors.append(f"{' and '.join(by_title)} have the same login, but different passwords.")
+    return errors
 
 
 def apply_login(
@@ -1281,12 +1305,12 @@ def show_settings(parent=None):
     # Button handlers
     def _validate():
         """Validate all entries. Returns True if valid."""
-        errors = []
-
+        logins = []
         for schema, title in SCHEMAS:
             fields = _login_fields(entry_refs, schema)
-            if fields and login_change(entry_refs.get(f'{schema}_loaded'), *fields) == "incomplete":
-                errors.append(f"{title}: All fields (Username, Password, DSN) are required.")
+            if fields:
+                logins.append((title, entry_refs.get(f'{schema}_loaded'), fields))
+        errors = login_errors(logins)
 
         if errors:
             messagebox.showerror("Validation Error", "\n".join(errors), parent=win)
