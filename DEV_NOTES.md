@@ -2337,3 +2337,14 @@ During this session, investigated why the app fails to connect to Oracle when la
 | File | Changes |
 |------|---------|
 | `libs/compat.py` | Replaced direct `tkmacosx.Button` import with `Button` subclass + `_resolve_font()` helper |
+
+---
+
+### Entry #28: Saved Passwords in the Credential Store (v2.3.0, 2026-12-22)
+
+Saved passwords moved from `libs/config.ini` to the credential store of the system. The design (with what changed while building) and the plan are in `docs/superpowers/`, open points in `docs/deferred.md`.
+
+- `libs/password_store.py` is the only code that uses `keyring`; `libs/session.py` is the only code that reads or writes the logins in `config.ini`. Before, the login popup, Settings and `session.py` each did.
+- Errors of `config.ini` are logged by kind only: the text of a `configparser` error quotes the broken line, which can be a password.
+- `build_pkg.py` builds from a cleaned copy and checks the finished EXE: no local settings files inside, `keyring` present.
+- First automated tests: `python -m pytest tests` (needs `pytest`; the build tests also need `pyinstaller`). They use a stand-in store and never touch the real one.

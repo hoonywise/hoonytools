@@ -4,7 +4,7 @@ All notable changes to **HoonyTools** will be documented in this file.
 
 ---
 
-## Unreleased
+## v2.3.0 — Saved Passwords in the Credential Store (2026-12-22)
 
 ### Changed
 
