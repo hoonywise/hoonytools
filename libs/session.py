@@ -5,6 +5,7 @@ Handles credentials, connections, and cleanup for dual schema support (schema1/s
 This module merges the previous session.py and dwh_session.py into a single unified system.
 """
 import configparser
+import contextlib
 import locale
 import logging
 import os
@@ -232,8 +233,8 @@ def clear_unsaved_credentials(schema=None):
         # Clear stored_credentials if no credentials remain
         if not schemas['schema1']['credentials'] and not schemas['schema2']['credentials']:
             stored_credentials = None
-    except Exception:
-        logger.exception("Failed to clear unsaved credentials")
+    except _CONFIG_ERRORS as e:
+        logger.error(f"Failed to clear unsaved credentials ({type(e).__name__})")
 
 
 def cleanup(root=None, schema=None):
@@ -294,14 +295,18 @@ def _load_config() -> ConfigParser:
 
 def _write_config(cfg: ConfigParser) -> None:
     """Write config.ini. Raises OSError, and then the old file is still complete."""
-    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    new_file = CONFIG_PATH.with_name(f"config.ini.{os.getpid()}.tmp")
+    path = CONFIG_PATH.resolve()  # a link stays a link
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and not os.access(path, os.W_OK):
+        raise PermissionError(f"{path.name} is read-only")
+    new_file = path.with_name(f"config.ini.{os.getpid()}.tmp")
     try:
         with open(new_file, 'w', encoding='utf-8') as f:
             cfg.write(f)
-        if CONFIG_PATH.exists():
-            shutil.copymode(CONFIG_PATH, new_file)
-        os.replace(new_file, CONFIG_PATH)
+        if path.exists():
+            with contextlib.suppress(OSError):  # some network drives have no file modes
+                shutil.copymode(path, new_file)
+        os.replace(new_file, path)
     finally:
         new_file.unlink(missing_ok=True)
 
@@ -488,8 +493,16 @@ def load_saved_credentials() -> list[str]:
         return [f"The saved logins were not loaded: config.ini cannot be read ({type(e).__name__})."]
 
     notices = []
-    for schema, title in (('schema1', 'Schema 1'), ('schema2', 'Schema 2')):
-        login = read_login(schema)
+    logins = {schema: read_login(schema) for schema in ('schema1', 'schema2')}
+    # Both schemas can use one login, which has one entry. If the passwords differ,
+    # nobody but the user knows which one is right.
+    passwords = {}
+    for login in logins.values():
+        if login and login.password:
+            passwords.setdefault(password_store.entry_name(login.user, login.dsn), set()).add(login.password)
+
+    for schema, login in logins.items():
+        title = 'Schema 1' if schema == 'schema1' else 'Schema 2'
         if login is None:
             continue
         if login.problem:
@@ -497,7 +510,12 @@ def load_saved_credentials() -> list[str]:
         if not (login.user and login.dsn and login.password):
             continue
         if not login.in_store:
-            notices.append(f"{title}: {_move_password(schema, login)}")
+            if len(passwords[password_store.entry_name(login.user, login.dsn)]) > 1:
+                notices.append(
+                    f"{title}: The saved password stays in config.ini. The other schema has a different password "
+                    f"for the same login. Enter the right one for both in Settings.")
+            else:
+                notices.append(f"{title}: {_move_password(schema, login)}")
 
         creds = {'user': login.user, 'password': login.password, 'dsn': login.dsn, 'save': True}
         schemas[schema]['credentials'] = creds

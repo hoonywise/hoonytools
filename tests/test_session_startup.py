@@ -4,7 +4,7 @@ import pytest
 from keyring.errors import KeyringLocked
 from logins import ENTRY, MARKED, PLAIN
 
-from libs import session
+from libs import gui_utils, session
 
 
 def raise_permission_error(cfg):
@@ -147,3 +147,51 @@ def test_a_broken_file_does_not_put_its_lines_in_the_log(config, caplog):
 
     assert "secret" not in caplog.text
     assert "secret" not in str(notices + problems)
+
+
+def test_different_passwords_for_one_login_are_not_moved(store, config):
+    text = PLAIN + PLAIN.replace("schema1", "schema2").replace("secret", "outdated")
+    config.write(text)
+
+    notices = session.load_saved_credentials()
+
+    assert config.text() == text
+    assert store.entries == {}
+    assert (loaded_password("schema1"), loaded_password("schema2")) == ("secret", "outdated")
+    assert len(notices) == 2
+    assert all("different password" in notice for notice in notices)
+
+
+def test_a_typed_password_does_not_replace_the_one_the_other_schema_uses(store, config):
+    text = MARKED + PLAIN.replace("schema1", "schema2").replace("secret", "outdated")
+    config.write(text)
+    store.entries[ENTRY] = "secret"
+
+    notices = session.load_saved_credentials()
+
+    assert config.text() == text
+    assert store.entries == {ENTRY: "secret"}
+    assert (loaded_password("schema1"), loaded_password("schema2")) == ("secret", "outdated")
+    assert len(notices) == 1
+
+
+def test_the_same_password_in_both_schemas_is_moved(store, config):
+    config.write(PLAIN + PLAIN.replace("schema1", "schema2"))
+
+    session.load_saved_credentials()
+
+    assert store.entries == {ENTRY: "secret"}
+    assert "secret" not in config.text()
+
+
+def test_the_theme_code_does_not_put_lines_of_a_broken_file_in_the_log(config, monkeypatch, caplog):
+    caplog.set_level("DEBUG")
+    monkeypatch.setattr(gui_utils, "_get_config_path", lambda: str(config.path))
+    config.write("password = secret\n")
+
+    gui_utils.load_theme_from_config()
+    gui_utils.load_custom_colors_from_config()
+    gui_utils.load_picker_custom_colors()
+    session.clear_unsaved_credentials()
+
+    assert "secret" not in caplog.text

@@ -247,3 +247,41 @@ def test_a_password_with_an_accent_is_read_in_any_encoding(config, monkeypatch, 
 
     assert login is not None
     assert login.password == "p\u00e4ss"
+
+
+def test_a_linked_file_is_changed_where_it_really_is(store, config, tmp_path):
+    real = tmp_path / "elsewhere.ini"
+    real.write_text(PLAIN, encoding="utf-8")
+    try:
+        config.path.symlink_to(real)
+    except OSError:
+        pytest.skip("this system does not allow symbolic links")
+
+    session.save_login("schema1", "SCOTT", "secret", "MYDB")
+
+    assert "secret" not in real.read_text(encoding="utf-8")
+    assert config.path.is_symlink()
+
+
+def test_a_read_only_file_is_not_replaced(config):
+    config.write(PLAIN)
+    config.path.chmod(0o444)
+
+    problem = session.save_login("schema2", "ADAMS", "new", "MYDB")
+
+    config.path.chmod(0o644)
+    assert problem
+    assert "PermissionError" in problem
+    assert config.text() == PLAIN
+    assert [path.name for path in config.path.parent.iterdir()] == ["config.ini"]
+
+
+def test_a_disk_without_file_modes_can_be_written(config, monkeypatch):
+    def refuse(source, target):
+        raise PermissionError
+
+    config.write(MARKED)
+    monkeypatch.setattr(session.shutil, "copymode", refuse)
+
+    assert session.save_login("schema1", "ADAMS", "new", "MYDB") is None
+    assert config.section("schema1")["user"] == "ADAMS"
