@@ -6,8 +6,18 @@ All notable changes to **HoonyTools** will be documented in this file.
 
 ## Unreleased
 
+### Changed
+
+- **Saved passwords are in the credential store of your system** (Credential Manager on Windows, Keychain on macOS, Secret Service on Linux) instead of `libs/config.ini`. The login popup and Settings look the same. The file keeps the username, the DSN and a note that the password is saved
+- **Passwords that are still in `libs/config.ini` are moved at the first start.** Each one is read back from the store before it is taken out of the file. If a step fails, the file stays as it is and the login works as before. The log pane shows what happened. People who share one HoonyTools folder are asked for the password once
+- **New requirement:** `keyring`. Run `pip install -r requirements.txt` after the update. Without it HoonyTools works, but cannot save passwords. The EXE includes it, and the build fails if it does not
+- **Settings:** OK and Apply only change a login if you changed its fields, and no longer reload the object panes from the Appearance tab. If a saved password cannot be read, its field is empty and OK keeps it
+
 ### Fixed
 
+- **`libs/config.ini` is replaced in one step when a login is saved**, so a full disk cannot leave it empty
+- **Passwords with a `%` can be saved**, and passwords with an accent are read correctly on Windows
+- **A line of a broken `libs/config.ini` no longer appears in the log**
 - **Local settings files in the EXE build**: `build_pkg.py` bundled the `libs` folder as it was on the build machine, including `libs/config.ini` if there was one. The EXE and the source ZIP are now both made from a cleaned copy without `.ini`, `.env` and `.log` files or local JSON settings, and the build stops and removes the EXE if it still finds one inside
 
 ---
